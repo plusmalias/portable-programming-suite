@@ -1,0 +1,12 @@
+.gradle/
+build/
+local.properties
+.claude/
+*.apk
+.DS_Store
+native/work/
+.cxx/
+app/src/main/jniLibs/
+app/src/main/assets/alpine-rootfs.bin
+
+node_modules/
