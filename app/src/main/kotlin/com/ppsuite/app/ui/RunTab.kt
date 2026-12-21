@@ -1,7 +1,9 @@
 package com.ppsuite.app.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.*
@@ -62,20 +64,36 @@ fun RunTab(app: App, project: String, modifier: Modifier, preview: () -> Unit, a
             Text(when { run.stopped -> "Stopped"; run.exit == 0 -> "Finished"; else -> "Failed with exit code ${run.exit}" }, Modifier.weight(1f), color = if (run.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             if (run.failed) Button({ askClaude(run.fixRequest) }) { Text("Ask Claude to fix it") }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         if (run != null) TerminalScreen(app, "run:$project:${run.number}", Projects.guest(project), Modifier.weight(1f), attach = { run.session })
     }
 }
 
 @Composable
-fun ToolkitsScreen(app: App, modifier: Modifier) {
+fun ToolkitsScreen(app: App, modifier: Modifier, back: (() -> Unit)? = null) {
     val s by app.toolkits.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { app.toolkits.refresh() }
-    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Tools", style = MaterialTheme.typography.headlineMedium)
-        Text("JavaScript, Python and Git are always here. Add others when you need them.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        for (t in com.ppsuite.core.Toolkit.entries) ListItem({ Text(t.label) }, supportingContent = { Text(if (s.busy == t) s.line else "${t.detail}, about ${t.sizeMb} MB", maxLines = 2) }, trailingContent = {
-            when { s.busy == t -> CircularProgressIndicator(Modifier.size(24.dp)); t in s.removable -> OutlinedButton({ app.toolkits.remove(t) }, enabled = s.busy == null) { Text("Remove") }; t in s.installed -> Text("Installed"); else -> Button({ app.toolkits.add(t) }, enabled = s.busy == null) { Text("Add") } }
-        })
+    Column(modifier) {
+        if (back != null) ScreenHeader("Tools", back)
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (back == null) Text("Tools", style = MaterialTheme.typography.headlineMedium)
+            Text("JavaScript, Python and Git are always here. Add others when you need them.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            for (t in com.ppsuite.core.Toolkit.entries) ListItem(
+                headlineContent = { Text(t.label) },
+                supportingContent = { Text(if (s.busy == t) s.line else "${t.detail}, about ${t.sizeMb} MB", maxLines = 2) },
+                trailingContent = {
+                    when {
+                        s.busy == t -> CircularProgressIndicator(Modifier.size(24.dp))
+                        t in s.removable -> OutlinedButton({ app.toolkits.remove(t) }, enabled = s.busy == null) { Text("Remove") }
+                        t in s.installed -> Text("Installed", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                        else -> Button({ app.toolkits.add(t) }, enabled = s.busy == null) { Text("Add") }
+                    }
+                },
+            )
+        }
     }
 }

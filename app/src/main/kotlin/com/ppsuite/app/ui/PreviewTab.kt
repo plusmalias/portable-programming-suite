@@ -43,29 +43,32 @@ fun PreviewTab(app: App, project: String, modifier: Modifier, askClaude: (String
     var wide by rememberSaveable { mutableStateOf(false) }
     val wideNow by rememberUpdatedState(wide)
     var canGoBack by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
     val problems = remember { mutableStateListOf<String>() }
     val focus = LocalFocusManager.current
     val go = { LocalUrl.of(typed)?.let { slot.address = it; view?.loadUrl(it) }; focus.clearFocus() }
     BackHandler(canGoBack) { view?.goBack() }
     LaunchedEffect(view, slot.address) { val v = view; val a = slot.address; if (v != null && a != null && v.url != a) v.loadUrl(a) }
     Column(modifier) {
-        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(typed, { typed = it }, Modifier.weight(1f), label = { Text("Address or port") }, singleLine = true, isError = typed.isNotBlank() && LocalUrl.of(typed) == null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { go() }))
             IconButton({ problems.clear(); if (view?.url == null) go() else view?.reload() }) { Icon(Icons.Default.Refresh, "Reload") }
             FilterChip(wide, { wide = !wide; view?.reload() }, { Text("Wide") })
         }
-        if (typed.isNotBlank() && LocalUrl.of(typed) == null) Text("Preview only shows sites running on this phone, such as localhost:3000.", Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error)
+        if (typed.isNotBlank() && LocalUrl.of(typed) == null) Text("Preview only shows sites running on this phone, such as localhost:3000.", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error)
         if (problems.isNotEmpty()) Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(problems.last(), Modifier.weight(1f), maxLines = 2, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             TextButton({ askClaude("The website at ${view?.url ?: typed} shows these errors:\n\n```\n${problems.joinToString("\n")}\n```\n\nFind the cause and fix it.") }) { Text("Ask Claude to fix") }
         }
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth()) else HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         if (slot.address == null) Text("Start your site in the Run tab. It opens here when it's ready. You can also type its port.", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         fun note(text: String) { if (text !in problems) problems += text.take(600); if (problems.size > 20) problems.removeAt(0) }
         AndroidView({ ctx ->
             WebView(ctx).apply {
                 // Without this, Android tells the page it has no height, and anything sized "100%" disappears.
                 layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                setBackgroundColor(android.graphics.Color.WHITE)
                 settings.javaScriptEnabled = true; settings.domStorageEnabled = true
                 settings.allowFileAccess = false; settings.allowContentAccess = false
                 settings.useWideViewPort = true; settings.loadWithOverviewMode = true
@@ -76,8 +79,8 @@ fun PreviewTab(app: App, project: String, modifier: Modifier, askClaude: (String
                         if (r.hasGesture() && r.url.scheme in setOf("http", "https")) runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, r.url)) }
                         return true
                     }
-                    override fun onPageStarted(v: WebView, url: String, icon: Bitmap?) { problems.clear() }
-                    override fun onPageFinished(v: WebView, url: String) { canGoBack = v.canGoBack(); if (wideNow) v.evaluateJavascript(WIDE, null) }
+                    override fun onPageStarted(v: WebView, url: String, icon: Bitmap?) { loading = true; problems.clear() }
+                    override fun onPageFinished(v: WebView, url: String) { loading = false; canGoBack = v.canGoBack(); if (wideNow) v.evaluateJavascript(WIDE, null) }
                     override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) = note("${r.url}: ${e.description}")
                     override fun onReceivedHttpError(v: WebView, r: WebResourceRequest, e: WebResourceResponse) { if (r.url.path != "/favicon.ico") note("${r.url}: ${e.statusCode} ${e.reasonPhrase}") }
                 }

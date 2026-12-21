@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 class App : Application() {
+    val settings by lazy { SettingsStore(this) }
     val linux by lazy { Linux(this) }
     val terminals by lazy { Terminals(this) }
     val projects by lazy { Projects(linux) }

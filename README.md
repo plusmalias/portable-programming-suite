@@ -11,10 +11,10 @@ GitHub, and set several AI agents to work on one project together. No computer n
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?logo=kotlin&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-4285F4?logo=jetpackcompose&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-65%20green-2ea44f)
+![Tests](https://img.shields.io/badge/tests-72%20green-2ea44f)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-on%20device-D97757)
 ![Linux](https://img.shields.io/badge/Linux-Alpine%20via%20proot-0D597F?logo=alpinelinux&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.2.0-blue)
+![Version](https://img.shields.io/badge/version-0.3.0-blue)
 
 <img src="docs/screenshots/chat.png" width="30%" alt="Chat with Claude"/>
 <img src="docs/screenshots/approve.png" width="30%" alt="Approving a change"/>
@@ -53,7 +53,8 @@ GitHub, and set several AI agents to work on one project together. No computer n
 - **Ask Claude to fix it.** When a run fails, one tap sends the command and the end of its output to Claude.
 - **Preview** shows a website running on the phone, at phone or desktop width. Page errors appear above it, with a
   button to send them to Claude. Links to other sites open in your browser.
-- **Files** lets you create, rename and delete files and folders, and **search** across the whole project.
+- **Files** lets you create, rename and delete files and folders.
+- **Search** the whole project as you type. Tap a match to open the file at that line.
 - **Terminal** gives you a full Linux shell with Esc, Tab, Ctrl, Alt, Enter and arrow keys.
 - **Tools** adds C and C++, Go or Rust when you need them, and removes them again.
 
@@ -63,8 +64,21 @@ GitHub, and set several AI agents to work on one project together. No computer n
 <img src="docs/screenshots/preview.png" width="23%" alt="Website preview"/>
 <img src="docs/screenshots/find.png" width="23%" alt="Find and replace"/>
 <img src="docs/screenshots/question.png" width="23%" alt="Claude asking a question"/>
-<img src="docs/screenshots/tools.png" width="23%" alt="Tools"/>
+<img src="docs/screenshots/search.png" width="23%" alt="Project search"/>
 </div>
+
+## Settings, themes and backup
+
+<img src="docs/screenshots/settings.png" align="right" width="27%" alt="Settings"/>
+
+- **Theme:** match the phone, or always dark or light. The code editor and terminal follow it.
+- **Text size** for the code editor and the terminal, with a live preview. You can also pinch to zoom in a terminal.
+- **Default mode** for new chats: Ask first, Accept edits, Plan only or Auto. There is still no "skip every approval" option.
+- **Back up all** saves every project and its Git history in one ordinary zip file. **Restore** brings projects back
+  and never overwrites a project you already have.
+- **Storage** shows what is using space on the phone, plus the app and Claude Code versions and open-source licences.
+
+<br clear="right"/>
 
 ## Git and GitHub
 
@@ -107,13 +121,12 @@ Describe the goal, choose 2 or 3 agents and give each one a job, then watch them
 ## What's next
 
 Building Android apps and Flipper Zero apps on the phone is coming. Java, Gradle, Google's resource tool and the
-Flipper build tools have already been proven to run on a Pixel 9 Pro inside PP Suite. Then come Settings, a light
-theme and a first-run guide.
+Flipper build tools have already been proven to run on a Pixel 9 Pro inside PP Suite. A first-run guide comes after.
 
 ## Download Android APK
 
-Download **PP Suite v0.2.0** from the
-[GitHub release](https://github.com/plusmalias/portable-programming-suite/releases/download/v0.2.0/PPSuite-0.2.0.apk).
+Download **PP Suite v0.3.0** from the
+[GitHub release](https://github.com/plusmalias/portable-programming-suite/releases/download/v0.3.0/PPSuite-0.3.0.apk).
 
 1. Install it (Android 8.0 or newer, 64-bit ARM). It is a test build, so Android may ask you to allow installing
    from your browser or files app.

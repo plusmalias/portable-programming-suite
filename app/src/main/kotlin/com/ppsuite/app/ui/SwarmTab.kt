@@ -26,12 +26,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ppsuite.app.*
 import com.ppsuite.core.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-
-private val colours = listOf(Color(0xFF5FE0A8), Color(0xFF8AB4F8), Color(0xFFFFB870))
 
 @Composable
 fun SwarmTab(app: App, project: String, modifier: Modifier, git: () -> Unit, antigravity: () -> Unit) {
@@ -54,46 +53,70 @@ private fun <T> Choice(label: String, value: T, options: List<T>, name: (T) -> S
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Setup(app: App, s: Swarm, modifier: Modifier, git: () -> Unit, antigravity: () -> Unit) {
+    val colours = agentColors()
     var google by remember { mutableStateOf<Boolean?>(null) }
     var models by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val uses = s.team.any { it.tool == AgentTool.ANTIGRAVITY }
     LaunchedEffect(uses) { if (uses) withContext(Dispatchers.IO) { val ok = runCatching { Antigravity.signedIn(app) }.getOrDefault(false); google = ok; if (ok) models = runCatching { Antigravity.models(app) }.getOrDefault(emptyMap()) } }
     fun change(i: Int, a: Agent) { s.team = s.team.toMutableList().also { it[i] = a } }
     val problem = SwarmRun.problem(s.goal, s.team)
-    Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        s.done?.let { Row(verticalAlignment = Alignment.CenterVertically) { Text(it, Modifier.weight(1f)); TextButton(git) { Text("Open Git") } } }
-        OutlinedTextField(s.goal, { s.goal = it }, Modifier.fillMaxWidth(), label = { Text("What should the swarm do?") }, minLines = 2, maxLines = 6)
-        s.team.forEachIndexed { i, a ->
-            Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp)) { Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(a.name, { change(i, a.copy(name = it.trim())) }, Modifier.weight(1f), label = { Text("Name") }, singleLine = true, keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words, autoCorrectEnabled = false))
-                    if (s.team.size > 2) TextButton({ s.team = s.team - a }) { Text("Remove") }
+    Column(modifier) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            s.done?.let { Row(verticalAlignment = Alignment.CenterVertically) { Text(it, Modifier.weight(1f)); TextButton(git) { Text("Open Git") } } }
+            OutlinedTextField(s.goal, { s.goal = it }, Modifier.fillMaxWidth(), label = { Text("What should the swarm do?") }, minLines = 2, maxLines = 6)
+            s.team.forEachIndexed { i, a ->
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(12.dp).background(colours[i % colours.size], CircleShape))
+                            Spacer(Modifier.width(10.dp))
+                            OutlinedTextField(a.name, { change(i, a.copy(name = it.trim())) }, Modifier.weight(1f), label = { Text("Name") }, singleLine = true, keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words, autoCorrectEnabled = false))
+                            if (s.team.size > 2) TextButton({ s.team = s.team - a }) { Text("Remove") }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Choice("Job", a.job, AgentJob.entries, { it.label }) { j -> change(i, a.copy(job = j, name = if (a.name == a.job.label && j != AgentJob.OTHER && s.team.none { it.name == j.label }) j.label else a.name)) }
+                            Choice("Agent", a.tool, AgentTool.entries, { it.label }) { t -> change(i, a.copy(tool = t, model = null)) }
+                            Choice("Model", a.model, listOf(null) + if (a.tool == AgentTool.CLAUDE) listOf("opus", "sonnet", "haiku") else models.keys.toList(), { it?.let { id -> models[id] ?: id.replaceFirstChar(Char::uppercase) } ?: "Your usual one" }) { m -> change(i, a.copy(model = m)) }
+                            Choice("Approvals", a.mode, PermissionMode.entries, { it.label }) { m -> change(i, a.copy(mode = m)) }
+                        }
+                        OutlinedTextField(a.task, { change(i, a.copy(task = it)) }, Modifier.fillMaxWidth(), label = { Text(if (a.job == AgentJob.OTHER) "What is its job?" else "Anything extra (optional)") }, maxLines = 4)
+                        if (a.mode == PermissionMode.AUTO) Text(if (a.tool == AgentTool.CLAUDE) "Works without asking. A safety check blocks risky actions, but it can miss some." else "Edits files, commits, and runs the project and its tests without asking, with no safety check on that code. Asks before other commands, such as deleting or installing.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                 }
-                Choice("Job", a.job, AgentJob.entries, { it.label }) { j -> change(i, a.copy(job = j, name = if (a.name == a.job.label && j != AgentJob.OTHER && s.team.none { it.name == j.label }) j.label else a.name)) }
-                OutlinedTextField(a.task, { change(i, a.copy(task = it)) }, Modifier.fillMaxWidth(), label = { Text(if (a.job == AgentJob.OTHER) "What is its job?" else "Anything extra (optional)") }, maxLines = 4)
-                Choice("Agent", a.tool, AgentTool.entries, { it.label }) { t -> change(i, a.copy(tool = t, model = null)) }
-                Choice("Model", a.model, listOf(null) + if (a.tool == AgentTool.CLAUDE) listOf("opus", "sonnet", "haiku") else models.keys.toList(), { it?.let { id -> models[id] ?: id.replaceFirstChar(Char::uppercase) } ?: "Your usual one" }) { m -> change(i, a.copy(model = m)) }
-                Choice("Without asking", a.mode, PermissionMode.entries, { it.label }) { m -> change(i, a.copy(mode = m)) }
-                if (a.mode == PermissionMode.AUTO) Text(if (a.tool == AgentTool.CLAUDE) "Works without asking. A safety check blocks risky actions, but it can miss some." else "Edits files, commits, and runs the project and its tests without asking, with no safety check on that code. Asks before other commands, such as deleting or installing.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            } }
+            }
+            if (s.team.size < SwarmRun.MAX) OutlinedButton({ s.addAgent() }) { Text("Add an agent") }
+            if (uses && google == false) { Text("Antigravity isn't ready yet. It's Google's own program and needs your Google sign-in."); Button(antigravity) { Text("Set up Antigravity") } }
+            Text("Each agent gets its own copy of what you last committed, so files Git ignores, such as .env, aren't included. A swarm uses your plan's limits much faster than one chat.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val need = 350L * s.team.size
+            if (remember(s.team.size) { s.freeMemoryMb } < need) Text("This phone is low on memory. Close other apps first, or Android may stop an agent.", color = MaterialTheme.colorScheme.error)
         }
-        if (s.team.size < SwarmRun.MAX) OutlinedButton({ s.addAgent() }) { Text("Add an agent") }
-        if (uses && google == false) { Text("Antigravity isn't ready yet. It's Google's own program and needs your Google sign-in."); Button(antigravity) { Text("Set up Antigravity") } }
-        Text("Each agent gets its own copy of what you last committed, so files Git ignores, such as .env, aren't included. A swarm uses your plan's limits much faster than one chat.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        val need = 350L * s.team.size
-        if (remember(s.team.size) { s.freeMemoryMb } < need) Text("This phone is low on memory. Close other apps first, or Android may stop an agent.", color = MaterialTheme.colorScheme.error)
-        s.error?.let { e -> Text(e, color = MaterialTheme.colorScheme.error); if ("Git tab" in e) OutlinedButton(git) { Text("Open Git") } }
-        s.busy?.let { Text(it); LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        if (problem != null && s.goal.isNotBlank()) Text(problem, color = MaterialTheme.colorScheme.error)
-        Button({ s.start(s.goal, s.team) }, Modifier.fillMaxWidth().height(52.dp), enabled = problem == null && s.busy == null && !(uses && google != true)) { Text("Start the swarm") }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                s.error?.let { e ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(e, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        if ("Git tab" in e) OutlinedButton(git) { Text("Open Git") }
+                    }
+                }
+                s.busy?.let { Text(it, style = MaterialTheme.typography.bodySmall); LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                if (problem != null && s.goal.isNotBlank()) Text(problem, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Button({ s.start(s.goal, s.team) }, Modifier.fillMaxWidth().height(52.dp), enabled = problem == null && s.busy == null && !(uses && google != true)) { Text("Start the swarm") }
+            }
+        }
     }
 }
 
 @Composable
 private fun Panes(app: App, s: Swarm, modifier: Modifier) {
     val run = s.run ?: return
+    val colours = agentColors()
     var chosen by rememberSaveable(run.id) { mutableStateOf(run.agents[0].name) }
     var big by rememberSaveable(run.id) { mutableStateOf(false) }
     var talking by rememberSaveable { mutableStateOf(false) }
@@ -104,15 +127,18 @@ private fun Panes(app: App, s: Swarm, modifier: Modifier) {
     BackHandler(big) { big = false }
     if (talking) { Messages(s, run, modifier) { talking = false }; return }
     BoxWithConstraints(modifier) { val wide = maxWidth > maxHeight && !keyboard; Column(Modifier.fillMaxSize()) {
-        if (!keyboard) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ talking = true }) { Text(if (s.messages.isEmpty()) "Messages" else "Messages (${s.messages.size})") }
-            TextButton({ s.combine() }, enabled = s.canCombine) { Text("Combine") }
-            Spacer(Modifier.weight(1f))
-            if (s.anyRunning) TextButton({ s.stopAll() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Stop all") } else TextButton({ s.reopenAll() }) { Text("Continue") }
-            Box {
-                IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "More") }
-                DropdownMenu(menu, { menu = false }) { DropdownMenuItem({ Text("Throw the swarm away") }, { menu = false; ask = "discard" }) }
+        if (!keyboard) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ talking = true }) { Text(if (s.messages.isEmpty()) "Messages" else "Messages (${s.messages.size})") }
+                TextButton({ s.combine() }, enabled = s.canCombine) { Text("Combine") }
+                Spacer(Modifier.weight(1f))
+                if (s.anyRunning) TextButton({ s.stopAll() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Stop all") } else TextButton({ s.reopenAll() }) { Text("Continue") }
+                Box {
+                    IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "More") }
+                    DropdownMenu(menu, { menu = false }) { DropdownMenuItem({ Text("Throw the swarm away") }, { menu = false; ask = "discard" }) }
+                }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
         s.busy?.let { Text(it, Modifier.padding(horizontal = 16.dp)); LinearProgressIndicator(Modifier.fillMaxWidth()) }
         s.error?.let { e -> Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { Text(e, Modifier.weight(1f), color = MaterialTheme.colorScheme.error); TextButton({ s.error = null }) { Text("OK") } } }
@@ -132,6 +158,7 @@ private fun Panes(app: App, s: Swarm, modifier: Modifier) {
 @Composable
 private fun Pane(app: App, s: Swarm, v: AgentView, colour: Color, keys: Keys, chosen: Boolean, big: Boolean, modifier: Modifier, choose: () -> Unit, resize: () -> Unit) {
     val needs = v.state == AgentState.NEEDS_YOU
+    val baseSp = app.settings.state.collectAsStateWithLifecycle().value.terminalFontSp
     Column(modifier.border(if (chosen) 2.dp else 0.dp, if (chosen) colour else Color.Transparent)) {
         Row(Modifier.fillMaxWidth().background(if (needs) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh).clickable(onClick = choose).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(10.dp).background(colour, CircleShape)); Spacer(Modifier.width(8.dp))
@@ -145,18 +172,20 @@ private fun Pane(app: App, s: Swarm, v: AgentView, colour: Color, keys: Keys, ch
             IconButton(resize) { Icon(if (big) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull, if (big) "Show every agent" else "Enlarge ${v.agent.name}", Modifier.size(18.dp)) }
         }
         val t = v.session
-        if (t != null) TerminalPane(app, t, keys, Modifier.weight(1f).fillMaxWidth(), textSp = if (big) 12 else 9, onFocus = choose, onKey = { s.typed(v, it) })
+        if (t != null) TerminalPane(app, t, keys, Modifier.weight(1f).fillMaxWidth(), textSp = if (big) baseSp else (baseSp - 4).coerceAtLeast(9), onFocus = choose, onKey = { s.typed(v, it) })
         else Box(Modifier.weight(1f).fillMaxWidth().padding(12.dp)) { Text(if (v.state == AgentState.STARTING) "Starts when the agent before it is ready" else "Not running", color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
 @Composable
 private fun Messages(s: Swarm, run: SwarmRun, modifier: Modifier, back: () -> Unit) {
+    val colours = agentColors()
     var to by rememberSaveable { mutableStateOf("all") }
     var draft by rememberSaveable { mutableStateOf("") }
     BackHandler { back() }
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) { TextButton(back) { Text("Back to agents") } }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), reverseLayout = true, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
             items(s.messages.asReversed(), key = { it.id }) { m -> Column {
                 val i = run.agents.indexOfFirst { it.name == m.from }
@@ -179,6 +208,7 @@ private fun Review(app: App, s: Swarm, r: SwarmGit.Result, modifier: Modifier) {
     var ask by remember { mutableStateOf<String?>(null) }
     var test by remember(r) { mutableStateOf<RunChoice?>(null) }
     val keys = remember(s.extra) { Keys() }
+    val baseSp = app.settings.state.collectAsStateWithLifecycle().value.terminalFontSp
     LaunchedEffect(r) { if (r is SwarmGit.Result.Ready) test = withContext(Dispatchers.IO) { runCatching { s.testCommand() }.getOrNull() } }
     BackHandler { s.backToAgents() }
     val quiet = s.busy == null
@@ -207,8 +237,9 @@ private fun Review(app: App, s: Swarm, r: SwarmGit.Result, modifier: Modifier) {
                 }
             }
         }
+        HorizontalDivider(Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
         val x = s.extra
-        if (x != null) { TerminalPane(app, x, keys, Modifier.weight(1f).fillMaxWidth(), textSp = 11); KeyRow(app, keys, answers = !s.extraIsTest) }
+        if (x != null) { TerminalPane(app, x, keys, Modifier.weight(1f).fillMaxWidth(), textSp = (baseSp - 2).coerceAtLeast(10)); KeyRow(app, keys, answers = !s.extraIsTest) }
         else if (r is SwarmGit.Result.Ready) FileDiffs(Result.success(r.files), Modifier.weight(1f))
     }
     when (ask) {
@@ -222,17 +253,24 @@ fun AntigravityScreen(app: App, modifier: Modifier, back: () -> Unit) {
     var running by rememberSaveable { mutableStateOf(false) }
     var ready by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(running) { if (!running) ready = withContext(Dispatchers.IO) { runCatching { Antigravity.signedIn(app) }.getOrDefault(false) } }
-    BackHandler { app.terminals.close("antigravity"); if (running) running = false else back() }
-    if (running) { TerminalScreen(app, "antigravity", "/root", modifier, Antigravity.SETUP, onEnded = { running = false }); return }
-    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Antigravity", style = MaterialTheme.typography.headlineMedium)
-        when (ready) {
-            null -> Text("Checking")
-            true -> { Text("Installed and signed in. You can use it in a swarm."); Button(back) { Text("Done") } }
-            false -> {
-                Text("Google's coding agent. This runs Google's own installer, which takes about 320 MB, and then signs you in on Google's page. PP Suite never sees your password. Google doesn't say it supports this kind of Linux, so some things may not work.")
-                Button({ running = true }) { Text("Install and sign in") }
-                TextButton(back) { Text("Not now") }
+    Column(modifier) {
+        ScreenHeader("Antigravity", back = { app.terminals.close("antigravity"); if (running) running = false else back() })
+        if (running) {
+            TerminalScreen(app, "antigravity", "/root", Modifier.weight(1f).fillMaxWidth(), Antigravity.SETUP, onEnded = { running = false })
+        } else {
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (ready) {
+                    null -> Text("Checking")
+                    true -> { Text("Installed and signed in. You can use it in a swarm."); Button(back) { Text("Done") } }
+                    false -> {
+                        Text("Google's coding agent. This runs Google's own installer, which takes about 320 MB, and then signs you in on Google's page. PP Suite never sees your password. Google doesn't say it supports this kind of Linux, so some things may not work.")
+                        Button({ running = true }) { Text("Install and sign in") }
+                        TextButton(back) { Text("Not now") }
+                    }
+                }
             }
         }
     }

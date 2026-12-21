@@ -37,7 +37,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         openFrom(intent)
-        setContent { Theme { Surface(Modifier.fillMaxSize()) { Main() } } }
+        setContent {
+            val appSettings by app.settings.state.collectAsStateWithLifecycle()
+            Theme(appSettings.theme) { Surface(Modifier.fillMaxSize()) { Main() } }
+        }
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); openFrom(intent) }
@@ -49,7 +52,7 @@ class MainActivity : ComponentActivity() {
     private fun Main() {
         val setup by app.linux.state.collectAsStateWithLifecycle()
         var route by rememberSaveable { mutableStateOf("projects") }
-        /** Where Back goes from the GitHub screen. */
+        /** Where Back goes from shared utility screens (GitHub, Antigravity, Tools, Terminal, Settings). */
         var from by rememberSaveable { mutableStateOf("projects") }
         val wanted by app.openProject.collectAsStateWithLifecycle()
         LaunchedEffect(wanted, setup.ready) {
@@ -60,16 +63,47 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(setup.ready) { if (links == null) watchLinks() }
         val m = Modifier.fillMaxSize().safeDrawingPadding()
         val home = { route = "projects" }
-        BackHandler(route != "projects") { home() }
+        val backToOrigin = {
+            route = if (route in setOf("github", "antigravity", "tools", "terminal", "settings") && from != route) from else "projects"
+        }
+        fun goSub(dest: String) {
+            from = route
+            route = dest
+        }
+        BackHandler(route != "projects") { backToOrigin() }
         when {
             !setup.ready -> SetupScreen(app, m)
             route == "login" -> TerminalScreen(app, "login", "/root", m, listOf("claude", "auth", "login")) { app.checkAccount(); home() }
-            route == "terminal" -> TerminalScreen(app, "home", "/root", m)
+            route == "terminal" -> Column(m) {
+                ScreenHeader("Terminal", back = { route = from })
+                TerminalScreen(app, "home", "/root", Modifier.weight(1f).fillMaxWidth())
+            }
             route == "github" -> GitHubScreen(app, m) { route = from }
             route == "antigravity" -> AntigravityScreen(app, m) { route = from }
-            route == "tools" -> ToolkitsScreen(app, m)
-            route.startsWith("p/") -> ProjectScreen(app, route.removePrefix("p/"), m, home, { route = "login" }, { from = route; route = "github" }) { from = route; route = "antigravity" }
-            else -> ProjectsScreen(app, m, { route = "p/$it" }, { route = "login" }, { route = "terminal" }, { route = "tools" }) { from = "projects"; route = "github" }
+            route == "tools" -> ToolkitsScreen(app, m, back = { route = from })
+            route == "settings" -> SettingsScreen(app, m) { route = from }
+            route.startsWith("p/") -> ProjectScreen(
+                app = app,
+                name = route.removePrefix("p/"),
+                modifier = m,
+                back = home,
+                signIn = { route = "login" },
+                gitHub = { goSub("github") },
+                antigravity = { goSub("antigravity") },
+                tools = { goSub("tools") },
+                settings = { goSub("settings") },
+            )
+            else -> ProjectsScreen(
+                app = app,
+                modifier = m,
+                open = { route = "p/$it" },
+                signIn = { route = "login" },
+                terminal = { goSub("terminal") },
+                tools = { goSub("tools") },
+                gitHub = { goSub("github") },
+                antigravity = { goSub("antigravity") },
+                settings = { goSub("settings") },
+            )
         }
     }
 

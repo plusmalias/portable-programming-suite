@@ -9,10 +9,12 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -25,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ppsuite.app.App
 import com.ppsuite.app.OpenFile
 import com.ppsuite.app.OpenFiles
 import com.ppsuite.app.Projects
@@ -47,14 +51,27 @@ private class Bridge(val changed: (String, String) -> Unit) {
 /** The editor is our own page from the app's files. It has no network and never loads anything else. */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun EditorPane(root: File, open: OpenFiles, modifier: Modifier, browse: () -> Unit) {
+fun EditorPane(
+    app: App,
+    root: File,
+    open: OpenFiles,
+    modifier: Modifier,
+    back: () -> Unit,
+    browse: () -> Unit = back,
+) {
     val file = open.current ?: return
     var view by remember { mutableStateOf<WebView?>(null) }
     var ready by remember { mutableStateOf(false) }
-    var ask by remember { mutableStateOf<String?>(null) }
+    var closing by remember { mutableStateOf<OpenFile?>(null) }
+    // The file whose save found Claude's changes on disk, and what to do once it is saved. Not always the tab on screen.
+    var conflict by remember { mutableStateOf<Pair<OpenFile, () -> Unit>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var openedFile by remember { mutableStateOf<OpenFile?>(null) }
+    var openedVersion by remember { mutableIntStateOf(-1) }
     val scope = rememberCoroutineScope()
-    val dark = isSystemInDarkTheme()
+    val prefs by app.settings.state.collectAsStateWithLifecycle()
+    val dark = isAppDark()
+    val fontSp = prefs.editorFontSp
 
     /** Takes over the newest typing, which the page otherwise reports a moment later. */
     suspend fun sync(f: OpenFile) {
@@ -64,36 +81,72 @@ fun EditorPane(root: File, open: OpenFiles, modifier: Modifier, browse: () -> Un
         decode(raw)?.let { f.text = it }
     }
     fun save(f: OpenFile, force: Boolean = false, then: () -> Unit = {}) = scope.launch {
-        sync(f)
+        if (open.current === f) sync(f)
         val disk = File(root, f.path)
         // Claude may have changed the file since it was opened.
         val now = withContext(Dispatchers.IO) { Projects.readText(disk) }
-        if (!force && now != f.saved) { ask = "changed"; return@launch }
+        if (!force && now != f.saved) { conflict = f to then; return@launch }
         val body = f.toSave
         runCatching { withContext(Dispatchers.IO) { disk.writeText(body) } }.onSuccess { f.wasSaved(body); error = null; then() }.onFailure { error = "Could not save: ${it.message}" }
     }
     fun forget(f: OpenFile) { view?.evaluateJavascript("PP.close(${js(f.path)})", null); open.close(f) }
 
-    BackHandler { browse() }
-    LaunchedEffect(ready, dark) { if (ready) view?.evaluateJavascript("PP.look($dark, 14)", null) }
+    BackHandler { back() }
+    LaunchedEffect(ready, dark, fontSp) { if (ready) view?.evaluateJavascript("PP.look($dark, $fontSp)", null) }
     LaunchedEffect(file) {
         error = null
         // Pick up Claude's changes, unless there is typing here that would be lost.
         val now = withContext(Dispatchers.IO) { Projects.readText(File(root, file.path)) }
         if (now != null && now != file.saved && !file.dirty) file.replace(now)
     }
-    LaunchedEffect(ready, file, file.version) { if (ready) view?.evaluateJavascript("PP.open(${js(file.path)}, ${js(file.text)}, 0)", null) }
+    LaunchedEffect(ready, file, file.version, file.targetLine) {
+        if (!ready) return@LaunchedEffect
+        val line = file.targetLine
+        if (openedFile !== file || openedVersion != file.version || line > 0) {
+            openedFile = file
+            openedVersion = file.version
+            if (line > 0) file.targetLine = 0
+            view?.evaluateJavascript("PP.open(${js(file.path)}, ${js(file.text)}, $line)", null)
+        }
+    }
 
     Column(modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(browse) { Icon(Icons.AutoMirrored.Filled.List, "Show files") }
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (f in open.files) InputChip(f === file, { if (f !== file) scope.launch { sync(file); open.current = f } }, { Text(f.path.substringAfterLast('/') + if (f.dirty) " •" else "", maxLines = 1) },
-                    trailingIcon = if (f === file) ({ IconButton({ if (f.dirty) ask = "close" else forget(f) }, Modifier.size(24.dp)) { Icon(Icons.Default.Close, "Close ${f.path}") } }) else null)
+                for (f in open.files) {
+                    val base = f.path.substringAfterLast('/')
+                    val duplicate = open.files.count { it.path.substringAfterLast('/') == base } > 1
+                    val tabLabel = if (duplicate && '/' in f.path) {
+                        "${f.path.substringBeforeLast('/').substringAfterLast('/')}/$base"
+                    } else base
+                    InputChip(
+                        selected = f === file,
+                        onClick = { if (f !== file) scope.launch { sync(file); open.current = f } },
+                        label = { Text(tabLabel, maxLines = 1) },
+                        leadingIcon = if (f.dirty) ({
+                            Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                        }) else null,
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { scope.launch { if (f === file) sync(f); if (f.dirty) closing = f else forget(f) } },
+                                modifier = Modifier.size(20.dp),
+                            ) {
+                                Icon(Icons.Default.Close, "Close ${f.path}", Modifier.size(14.dp))
+                            }
+                        },
+                    )
+                }
             }
-            TextButton({ save(file) }, enabled = file.dirty) { Text("Save") }
+            Spacer(Modifier.width(6.dp))
+            if (file.dirty) {
+                FilledTonalButton({ save(file) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)) { Text("Save") }
+            } else {
+                TextButton({ save(file) }, enabled = false, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)) { Text("Save") }
+            }
         }
-        error?.let { Text(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error) }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        error?.let { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error) }
         AndroidView({ ctx ->
             WebView(ctx).apply {
                 // Without this, Android tells the page it has no height, and anything sized "100%" disappears.
@@ -113,26 +166,75 @@ fun EditorPane(root: File, open: OpenFiles, modifier: Modifier, browse: () -> Un
             val f = open.current
             v.evaluateJavascript("PP.text()") { raw -> if (f != null && open.current === f) decode(raw)?.let { f.text = it }; v.destroy() }
         })
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            fun run(code: String) { view?.let { it.requestFocus(); it.evaluateJavascript(code, null) } }
-            IconButton({ run("PP.undo()") }) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
-            IconButton({ run("PP.redo()") }) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
-            IconButton({ run("PP.find()") }) { Icon(Icons.Default.Search, "Find and replace") }
-            TextButton({ run("PP.tab()") }) { Text("Tab") }
-            for (c in listOf("{", "}", "(", ")", "[", "]", "<", ">", "=", "\"", "'", ";", ":", "/", "_", "$", "#"))
-                TextButton({ run("PP.insert(${js(c)})") }, Modifier.widthIn(min = 44.dp), contentPadding = PaddingValues(0.dp)) { Text(c, style = mono) }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                fun run(code: String) { view?.let { it.requestFocus(); it.evaluateJavascript(code, null) } }
+                IconButton({ run("PP.undo()") }, Modifier.size(40.dp)) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
+                IconButton({ run("PP.redo()") }, Modifier.size(40.dp)) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
+                IconButton({ run("PP.find()") }, Modifier.size(40.dp)) { Icon(Icons.Default.Search, "Find and replace") }
+                @Composable
+                fun KeyPill(label: String, monoText: Boolean = true, onClick: () -> Unit) {
+                    Surface(
+                        onClick = onClick,
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.height(36.dp).widthIn(min = 38.dp),
+                    ) {
+                        Box(Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                label,
+                                style = if (monoText) mono else MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                KeyPill("Tab", monoText = false) { run("PP.tab()") }
+                for (c in listOf("{", "}", "(", ")", "[", "]", "<", ">", "=", "\"", "'", ";", ":", "/", "_", "$", "#")) {
+                    KeyPill(c) { run("PP.insert(${js(c)})") }
+                }
+            }
         }
     }
-    val name = file.path.substringAfterLast('/')
-    if (ask == "close") AlertDialog({ ask = null }, title = { Text("Save $name?") }, text = { Text("It has changes that aren't saved.") },
-        confirmButton = { TextButton({ ask = null; save(file) { forget(file) } }) { Text("Save") } },
-        dismissButton = { TextButton({ ask = null; forget(file) }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Throw away") } })
-    if (ask == "changed") AlertDialog({ ask = null }, title = { Text("This file changed") }, text = { Text("Something else, probably Claude, changed $name after you opened it.") },
-        confirmButton = { TextButton({ ask = null; save(file, force = true) }) { Text("Keep mine") } },
-        dismissButton = { TextButton({ ask = null; scope.launch {
-            val disk = withContext(Dispatchers.IO) { Projects.readText(File(root, file.path)) }
-            if (disk == null) error = "$name was deleted or is no longer text. Keep mine saves your copy." else file.replace(disk)
-        } }) { Text("Load theirs") } })
+    closing?.let { target ->
+        val targetName = target.path.substringAfterLast('/')
+        AlertDialog(
+            onDismissRequest = { closing = null },
+            title = { Text("Save $targetName?") },
+            text = { Text("It has changes that aren't saved.") },
+            confirmButton = { TextButton({ closing = null; save(target) { forget(target) } }) { Text("Save") } },
+            dismissButton = {
+                TextButton(
+                    { closing = null; forget(target) },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text("Throw away") }
+            },
+        )
+    }
+    conflict?.let { (target, then) ->
+        val name = target.path.substringAfterLast('/')
+        AlertDialog(
+            onDismissRequest = { conflict = null },
+            title = { Text("This file changed") },
+            text = { Text("Something else, probably Claude, changed $name after you opened it.") },
+            confirmButton = { TextButton({ conflict = null; save(target, force = true, then) }) { Text("Keep mine") } },
+            dismissButton = {
+                TextButton({
+                    conflict = null
+                    scope.launch {
+                        val disk = withContext(Dispatchers.IO) { Projects.readText(File(root, target.path)) }
+                        if (disk == null) error = "$name was deleted or is no longer text. Keep mine saves your copy." else target.replace(disk)
+                    }
+                }) { Text("Load theirs") }
+            },
+        )
+    }
 }
 
 private fun decode(raw: String?): String? = raw?.takeIf { it.startsWith("\"") }?.let { runCatching { (Json.parseToJsonElement(it) as JsonPrimitive).content }.getOrNull() }

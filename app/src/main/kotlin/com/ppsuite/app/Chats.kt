@@ -24,7 +24,7 @@ class Chats(private val app: App) {
 
 /** The chat of one project. Claude Code only runs while it's needed; the conversation is resumed by its id. */
 class Chat(private val app: App, val project: String) {
-    private val _state = MutableStateFlow(ChatState())
+    private val _state = MutableStateFlow(ChatState(mode = app.settings.state.value.defaultMode))
     val state: StateFlow<ChatState> = _state
     private val diffs = ConcurrentHashMap<String, List<DiffLine>>()
     private val lock = Mutex()
