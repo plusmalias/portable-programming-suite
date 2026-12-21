@@ -68,10 +68,14 @@ GitHub, and set several AI agents to work on one project together. No computer n
 
 ## Git and GitHub
 
+<img src="docs/screenshots/git.png" align="right" width="27%" alt="Git tab"/>
+
 - **Changes** tab shows every file changed since the last commit, as a diff.
 - **Git** tab: commit, branches, history, pull and push. Sign in with GitHub's own phone sign-in (copy the code and
   open GitHub), then clone your private repositories, put a new project on GitHub, and open pull requests.
 - **Backup:** export any project as a zip that keeps its Git history.
+
+<br clear="right"/>
 
 ## Start from a template
 
@@ -80,6 +84,8 @@ New projects can start blank or from a working starter: **Website** (a page with
 Android and Flipper Zero templates are coming.
 
 ## Swarm: several AI agents on one project
+
+<img src="docs/screenshots/swarm.png" align="right" width="27%" alt="Setting up a swarm"/>
 
 Describe the goal, choose 2 or 3 agents and give each one a job, then watch them work side by side.
 
@@ -95,6 +101,8 @@ Describe the goal, choose 2 or 3 agents and give each one a job, then watch them
 - When they finish, PP Suite **combines** their work (Claude can help with clashes), runs the tests, and shows you one
   set of changes. Nothing reaches your project until you **Accept** it, and **Throw away** undoes the lot.
 - **Stop all** ends every agent at once. A swarm uses your plan's limits faster than a single chat.
+
+<br clear="right"/>
 
 ## What's next
 
