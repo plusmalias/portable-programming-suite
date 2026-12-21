@@ -10,6 +10,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -18,8 +27,11 @@ import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 
-/** Ctrl and Alt on the key row apply to the next key typed. */
-private class Sticky { var ctrl by mutableStateOf(false); var alt by mutableStateOf(false) }
+/** One terminal on screen, shared by the terminal itself and the key row. Ctrl and Alt apply to the next key typed. */
+class Keys {
+    var ctrl by mutableStateOf(false); var alt by mutableStateOf(false)
+    var view by mutableStateOf<TerminalView?>(null)
+}
 
 @Composable
 fun TerminalScreen(
@@ -27,53 +39,75 @@ fun TerminalScreen(
     guest: List<String> = listOf("/bin/bash", "-l"), /** Shows this session instead of starting a shell. */
     attach: (() -> TerminalSession)? = null, onEnded: (() -> Unit)? = null,
 ) = key(key) {
-    val finished by rememberUpdatedState(onEnded)
     val open = { attach?.invoke() ?: app.terminals.open(key, cwd, guest) }
-    val sticky = remember { Sticky() }
-    var view by remember { mutableStateOf<TerminalView?>(null) }
+    var session by remember { mutableStateOf(open()) }
+    val keys = remember { Keys() }
     var ended by remember { mutableStateOf(false) }
-    DisposableEffect(Unit) { onDispose { app.terminals.onChange = {} } }
-    // Only works once the view is on screen. Without it, Enter on a keyboard presses the Back button instead.
-    LaunchedEffect(view) {
-        view?.let { v -> v.post { v.requestFocus(); if (attach == null) (v.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(v, 0) } }
-    }
     Column(modifier) {
-        AndroidView(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            factory = { ctx ->
-                TerminalView(ctx, null).apply {
-                    val size = IntArray(1) { (13 * ctx.resources.displayMetrics.scaledDensity).toInt() }
-                    setTextSize(size[0]); setTerminalViewClient(ViewClient(this, sticky, size))
-                    isFocusable = true; isFocusableInTouchMode = true; keepScreenOn = true
-                    attachSession(open())
-                    app.terminals.onChange = { s ->
-                        if (s === currentSession) { onScreenUpdated(); if (!s.isRunning) finished?.invoke() ?: run { ended = true } }
-                    }
-                    // The terminal's own colours assume a dark background, whatever the app's theme.
-                    setBackgroundColor(0xFF0E1512.toInt()); view = this
-                }
-            },
-        )
-        if (ended && attach == null) Button(onClick = { ended = false; view?.attachSession(open()) }, Modifier.fillMaxWidth().padding(8.dp)) { Text("Start a new shell") }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp)) {
-            fun key(code: Int) { view?.handleKeyCode(code, 0); view?.requestFocus() }
-            @Composable fun K(label: String, on: Boolean = false, click: () -> Unit) =
-                TextButton(click, colors = if (on) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.textButtonColors()) { Text(label) }
-            K("Esc") { key(KeyEvent.KEYCODE_ESCAPE) }
-            K("Tab") { key(KeyEvent.KEYCODE_TAB) }
-            K("Ctrl", sticky.ctrl) { sticky.ctrl = !sticky.ctrl }
-            K("Alt", sticky.alt) { sticky.alt = !sticky.alt }
-            K("←") { key(KeyEvent.KEYCODE_DPAD_LEFT) }
-            K("↑") { key(KeyEvent.KEYCODE_DPAD_UP) }
-            K("↓") { key(KeyEvent.KEYCODE_DPAD_DOWN) }
-            K("→") { key(KeyEvent.KEYCODE_DPAD_RIGHT) }
-            K("Paste") { view?.currentSession?.let(app.terminals::paste) }
-            for (c in listOf("/", "-", "|", "~")) K(c) { view?.currentSession?.write(c) }
-        }
+        TerminalPane(app, session, keys, Modifier.weight(1f).fillMaxWidth(), keyboard = attach == null) { onEnded?.invoke() ?: run { ended = true } }
+        if (ended && attach == null) Button(onClick = { ended = false; session = open() }, Modifier.fillMaxWidth().padding(8.dp)) { Text("Start a new shell") }
+        KeyRow(app, keys)
     }
 }
 
-private class ViewClient(private val view: TerminalView, private val sticky: Sticky, private val size: IntArray) : TerminalViewClient {
+/** Shows a running terminal. [onKey] hears every character typed into it. */
+@Composable
+fun TerminalPane(app: App, session: TerminalSession, keys: Keys, modifier: Modifier, textSp: Int = 13, keyboard: Boolean = false, onFocus: () -> Unit = {}, onKey: (Int) -> Unit = {}, onEnded: () -> Unit = {}) = key(session) {
+    val ended by rememberUpdatedState(onEnded); val focus by rememberUpdatedState(onFocus); val typed by rememberUpdatedState(onKey)
+    // Only works once the view is on screen. Without it, Enter on a keyboard presses the Back button instead.
+    LaunchedEffect(keys.view) {
+        if (keyboard) keys.view?.let { v -> v.post { v.requestFocus(); (v.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(v, 0) } }
+    }
+    var redraw by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var mine by remember { mutableStateOf<TerminalView?>(null) }
+    DisposableEffect(Unit) { onDispose { redraw?.let { app.terminals.hide(session, it) }; if (keys.view === mine) keys.view = null } }
+    AndroidView(modifier = modifier, factory = { ctx ->
+        TerminalView(ctx, null).apply {
+            val size = IntArray(1) { (textSp * ctx.resources.displayMetrics.scaledDensity).toInt() }
+            setTextSize(size[0]); setTerminalViewClient(ViewClient(this, keys, size, { focus() }, { typed(it) }))
+            isFocusable = true; isFocusableInTouchMode = true; keepScreenOn = true
+            attachSession(session)
+            val draw = { onScreenUpdated(); if (!session.isRunning) ended() }
+            app.terminals.show(session, draw); redraw = draw
+            // The terminal's own colours assume a dark background, whatever the app's theme.
+            setBackgroundColor(0xFF0E1512.toInt()); mine = this; keys.view = this
+        }
+    })
+}
+
+/** Keys phones don't have. [answers] starts with the ones that answer an agent's question. The arrows always fit without scrolling. */
+@Composable
+fun KeyRow(app: App, keys: Keys, answers: Boolean = false, onKey: (Int) -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp)) {
+        val view = keys.view
+        fun key(code: Int) { view?.handleKeyCode(code, 0); view?.requestFocus() }
+        fun write(text: String) { view?.currentSession?.write(text) }
+        // Narrower than a normal button, so more of them fit.
+        @Composable fun K(label: String, name: String = label, on: Boolean = false, click: () -> Unit) = Box(
+            Modifier.height(48.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(8.dp)).background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                .clickable(role = Role.Button, onClick = click).semantics { contentDescription = name }.padding(horizontal = 6.dp), Alignment.Center,
+        ) { Text(label, color = if (on) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.primary, style = if (label.length == 1) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge, maxLines = 1) }
+        @Composable fun Arrows() {
+            K("←", "Left") { key(KeyEvent.KEYCODE_DPAD_LEFT) }; K("↑", "Up") { key(KeyEvent.KEYCODE_DPAD_UP) }
+            K("↓", "Down") { key(KeyEvent.KEYCODE_DPAD_DOWN) }; K("→", "Right") { key(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        }
+        if (answers) {
+            K("Enter") { write("\r"); onKey(13) }
+            Arrows()
+            for (n in 1..4) K("$n") { write("$n"); onKey('0'.code + n) }
+        }
+        K("Esc") { key(KeyEvent.KEYCODE_ESCAPE); onKey(27) }
+        if (answers) K("⇧Tab", "Shift Tab") { write("\u001b[Z") }
+        K("Tab") { key(KeyEvent.KEYCODE_TAB) }
+        K("Ctrl", on = keys.ctrl) { keys.ctrl = !keys.ctrl }
+        K("Alt", on = keys.alt) { keys.alt = !keys.alt }
+        if (!answers) Arrows()
+        K("Paste") { view?.currentSession?.let(app.terminals::paste) }
+        for (c in listOf("/", "-", "|", "~")) K(c) { write(c) }
+    }
+}
+
+private class ViewClient(private val view: TerminalView, private val keys: Keys, private val size: IntArray, private val onFocus: () -> Unit, private val onKey: (Int) -> Unit) : TerminalViewClient {
     override fun onScale(scale: Float): Float {
         if (scale in 0.9f..1.1f) return scale
         val density = view.resources.displayMetrics.scaledDensity
@@ -82,7 +116,7 @@ private class ViewClient(private val view: TerminalView, private val sticky: Sti
         return 1f
     }
     override fun onSingleTapUp(e: MotionEvent) {
-        view.requestFocus()
+        view.requestFocus(); onFocus()
         (view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(view, 0)
     }
     override fun shouldBackButtonBeMappedToEscape() = false
@@ -93,11 +127,11 @@ private class ViewClient(private val view: TerminalView, private val sticky: Sti
     override fun onKeyDown(code: Int, e: KeyEvent, s: TerminalSession) = false
     override fun onKeyUp(code: Int, e: KeyEvent) = false
     override fun onLongPress(e: MotionEvent) = false
-    override fun readControlKey() = sticky.ctrl
-    override fun readAltKey() = sticky.alt
+    override fun readControlKey() = keys.ctrl
+    override fun readAltKey() = keys.alt
     override fun readShiftKey() = false
     override fun readFnKey() = false
-    override fun onCodePoint(cp: Int, ctrl: Boolean, s: TerminalSession): Boolean { sticky.ctrl = false; sticky.alt = false; return false }
+    override fun onCodePoint(cp: Int, ctrl: Boolean, s: TerminalSession): Boolean { keys.ctrl = false; keys.alt = false; onKey(cp); return false }
     override fun onEmulatorSet() {}
     override fun logError(t: String?, m: String?) { Log.e(t, m.orEmpty()) }
     override fun logWarn(t: String?, m: String?) { Log.w(t, m.orEmpty()) }

@@ -5,9 +5,6 @@ import com.ppsuite.core.*
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
-import java.nio.file.Files
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 /** What would be lost if this project were deleted now. */
 data class ProjectInfo(val name: String, val git: Boolean = false, val changes: Int = 0, val hasRemote: Boolean = false, val unpushed: Int = 0) {
@@ -34,11 +31,15 @@ class Projects(private val linux: Linux) {
         }.associateBy { it.name }
     }
 
-    fun create(name: String) {
+    fun create(name: String, template: Template = Template.BLANK) {
         Names.problem(name, names())?.let { throw IOException(it) }
-        if (!File(linux.projects, name).mkdirs()) throw IOException("Could not create the folder")
+        val dir = File(linux.projects, name)
+        if (!dir.mkdirs()) throw IOException("Could not create the folder")
+        for ((path, text) in template.files(name)) File(dir, path).apply { parentFile!!.mkdirs(); writeText(text) }
         startGit(name)
     }
+
+    fun repo(name: String) = Repo { linux.capture(it, guest(name)) }
 
     /** Git won't commit without these. Null if not set. */
     fun gitUser(): Pair<String, String>? {
@@ -56,11 +57,12 @@ class Projects(private val linux: Linux) {
         if (o.code != 0) throw IOException(o.error.ifEmpty { "git init failed" })
     }
 
-    fun clone(url: String): String {
+    fun clone(text: String): String {
+        val url = Names.cloneUrl(text)
         val name = Names.fromUrl(url) ?: throw IOException("That doesn't look like a repository link")
         Names.problem(name, names())?.let { throw IOException(it) }
-        val o = linux.capture(listOf("git", "clone", "--", url.trim(), name), Proot.GUEST_PROJECTS)
-        if (o.code != 0) throw IOException(o.error.lines().lastOrNull { it.isNotBlank() } ?: "git clone failed")
+        val o = linux.capture(listOf("git", "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=30", "clone", "-q", "--", url, name), Proot.GUEST_PROJECTS)
+        if (o.code != 0) throw GitText.explain(o.error)
         return name
     }
 
@@ -70,22 +72,8 @@ class Projects(private val linux: Linux) {
         if (File(linux.projects, name).exists()) throw IOException("Some files could not be deleted")
     }
 
-    fun export(name: String, out: OutputStream) = ZipOutputStream(out.buffered()).use { zip ->
-        val root = File(linux.projects, name)
-        // Links are left out: they may point outside the project.
-        root.walkTopDown().onEnter { !Files.isSymbolicLink(it.toPath()) }.filter { it.isFile && !Files.isSymbolicLink(it.toPath()) }.forEach { f ->
-            zip.putNextEntry(ZipEntry(name + "/" + f.relativeTo(root).path))
-            f.inputStream().use { it.copyTo(zip) }
-            zip.closeEntry()
-        }
-    }
-
-    /** Null if the project isn't tracked by Git. */
-    fun changes(name: String): List<Change>? {
-        val o = linux.capture(listOf("git", "status", "--porcelain", "-z", "-uall"), guest(name))
-        if (o.code != 0) { if (o.error.contains("not a git repository")) return null; throw IOException(o.error) }
-        return Git.status(o.text)
-    }
+    /** The whole project, Git history included. */
+    fun export(name: String, out: OutputStream) { Backup.write(linux.projects, listOf(name), out) }
 
     fun diff(name: String, c: Change): List<DiffLine> {
         if (c.kind != Change.Kind.NEW) {

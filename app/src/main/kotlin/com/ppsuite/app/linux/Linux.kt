@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.os.StatFs
 import android.util.Log
+import com.ppsuite.core.Output
 import com.ppsuite.core.Proot
 import com.ppsuite.core.Protocol
 import com.ppsuite.core.Rootfs
@@ -76,11 +77,9 @@ class Linux(private val context: Context) {
 
     fun freeMb() = StatFs(base.path).availableBytes / 1_000_000
 
-    class Output(val code: Int, val text: String, val error: String)
-
     /** Runs to the end and returns what it printed. */
-    fun capture(guest: List<String>, cwd: String = "/root"): Output {
-        val p = process(guest, cwd, mapOf("GIT_OPTIONAL_LOCKS" to "0", "GIT_TERMINAL_PROMPT" to "0")).start()
+    fun capture(guest: List<String>, cwd: String = "/root", env: Map<String, String> = emptyMap()): Output {
+        val p = process(guest, cwd, mapOf("GIT_OPTIONAL_LOCKS" to "0", "GIT_TERMINAL_PROMPT" to "0") + env).start()
         p.outputStream.close()
         var error = ""
         val t = kotlin.concurrent.thread { error = runCatching { p.errorStream.bufferedReader().readText() }.getOrDefault("") }

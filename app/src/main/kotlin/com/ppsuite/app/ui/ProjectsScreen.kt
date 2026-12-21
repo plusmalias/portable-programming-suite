@@ -7,7 +7,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
@@ -17,19 +20,24 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ppsuite.app.App
 import com.ppsuite.app.ProjectInfo
 import com.ppsuite.app.Projects
+import com.ppsuite.core.GitFailure
+import com.ppsuite.core.GitProblem
+import com.ppsuite.core.Template
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun ProjectsScreen(app: App, modifier: Modifier, open: (String) -> Unit, signIn: () -> Unit, terminal: () -> Unit, tools: () -> Unit) {
+fun ProjectsScreen(app: App, modifier: Modifier, open: (String) -> Unit, signIn: () -> Unit, terminal: () -> Unit, tools: () -> Unit, gitHub: () -> Unit) {
     val account by app.account.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -41,6 +49,8 @@ fun ProjectsScreen(app: App, modifier: Modifier, open: (String) -> Unit, signIn:
     var error by remember { mutableStateOf<String?>(null) }
     var target by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var template by rememberSaveable { mutableStateOf(Template.BLANK) }
+    var needsGitHub by remember { mutableStateOf(false) }
     var gitMissing by remember { mutableStateOf(false) }
     suspend fun refresh() {
         names = withContext(Dispatchers.IO) { app.projects.names() }
@@ -55,8 +65,8 @@ fun ProjectsScreen(app: App, modifier: Modifier, open: (String) -> Unit, signIn:
         }
     }
     fun go(work: () -> String) = scope.launch {
-        busy = true; error = null
-        runCatching { withContext(Dispatchers.IO) { work() } }.onSuccess { dialog = null; input = ""; open(it) }.onFailure { error = it.message }
+        busy = true; error = null; needsGitHub = false
+        runCatching { withContext(Dispatchers.IO) { work() } }.onSuccess { dialog = null; input = ""; template = Template.BLANK; open(it) }.onFailure { error = it.message; needsGitHub = (it as? GitFailure)?.problem == GitProblem.SIGN_IN }
         busy = false
     }
     Column(modifier.padding(horizontal = 16.dp)) {
@@ -94,25 +104,20 @@ fun ProjectsScreen(app: App, modifier: Modifier, open: (String) -> Unit, signIn:
     when (dialog) {
         "new", "clone" -> {
             val clone = dialog == "clone"
-            AlertDialog({ if (!busy) dialog = null }, title = { Text(if (clone) "Clone a repository" else "New project") }, text = { Column {
-                OutlinedTextField(input, { input = it; error = null }, label = { Text(if (clone) "https:// link" else "Name") }, singleLine = true, keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = if (clone) KeyboardType.Uri else KeyboardType.Ascii), isError = error != null, enabled = !busy)
+            // Shrinks above the keyboard, so the buttons stay in reach.
+            AlertDialog({ if (!busy) dialog = null }, modifier = Modifier.imePadding(), properties = DialogProperties(decorFitsSystemWindows = false), title = { Text(if (clone) "Clone a repository" else "New project") }, text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(input, { input = it; error = null }, label = { Text(if (clone) "Link, or owner/name on GitHub" else "Name") }, singleLine = true, keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = if (clone) KeyboardType.Uri else KeyboardType.Ascii), isError = error != null, enabled = !busy)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (clone && needsGitHub) TextButton({ dialog = null; gitHub() }) { Text("GitHub account") }
+                if (!clone) for (t in Template.entries) Row(Modifier.fillMaxWidth().selectable(t == template, enabled = !busy, role = Role.RadioButton) { template = t }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(t == template, null); Spacer(Modifier.width(12.dp))
+                    Column { Text(t.label); Text(t.detail + if (t.later) ". Building it on the phone comes in a later update" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
-            } }, confirmButton = { TextButton({ go { if (clone) app.projects.clone(input) else input.trim().also(app.projects::create) } }, enabled = !busy && input.isNotBlank()) { Text(if (clone) "Clone" else "Create") } },
+            } }, confirmButton = { TextButton({ go { if (clone) app.projects.clone(input) else input.trim().also { app.projects.create(it, template) } } }, enabled = !busy && input.isNotBlank()) { Text(if (clone) "Clone" else "Create") } },
                 dismissButton = { TextButton({ dialog = null }, enabled = !busy) { Text("Cancel") } })
         }
-        "git" -> {
-            var name by rememberSaveable { mutableStateOf("") }
-            var email by rememberSaveable { mutableStateOf("") }
-            AlertDialog({ dialog = null }, title = { Text("Your name in Git") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("These are saved in every commit. Anyone who can see the repository can see them.")
-                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
-                OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true, keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Email))
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            } }, confirmButton = { TextButton({ scope.launch {
-                withContext(Dispatchers.IO) { runCatching { app.projects.setGitUser(name, email) } }.onSuccess { dialog = null; gitMissing = false }.onFailure { error = it.message }
-            } }, enabled = name.isNotBlank() && email.contains("@")) { Text("Save") } }, dismissButton = { TextButton({ dialog = null }) { Text("Cancel") } })
-        }
+        "git" -> GitNameDialog(app, { dialog = null; gitMissing = false }) { dialog = null }
         "delete" -> target?.let { n ->
             Confirm("Delete $n?", "This permanently deletes the project from this phone. ${(info?.get(n) ?: ProjectInfo(n)).summary}.", "Delete", {
                 dialog = null
@@ -126,7 +131,7 @@ fun ProjectsScreen(app: App, modifier: Modifier, open: (String) -> Unit, signIn:
 val SMALL = 320.dp
 
 @Composable
-fun ProjectScreen(app: App, name: String, modifier: Modifier, back: () -> Unit, signIn: () -> Unit) {
+fun ProjectScreen(app: App, name: String, modifier: Modifier, back: () -> Unit, signIn: () -> Unit, gitHub: () -> Unit, antigravity: () -> Unit) {
     var tab by rememberSaveable(name) { mutableIntStateOf(0) }
     val chat = remember(name) { app.chats.of(name) }
     LaunchedEffect(name) { chat.clearNotification() }
@@ -136,15 +141,16 @@ fun ProjectScreen(app: App, name: String, modifier: Modifier, back: () -> Unit, 
             IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to projects") }
             Text(name, style = MaterialTheme.typography.titleLarge)
         }
-        if (!small) ScrollableTabRow(tab, edgePadding = 0.dp) { listOf("Chat", "Files", "Run", "Preview", "Changes", "Terminal").forEachIndexed { i, t -> Tab(tab == i, { tab = i }, text = { Text(t, maxLines = 1, softWrap = false) }) } }
+        if (!small) ScrollableTabRow(tab, edgePadding = 0.dp) { listOf("Chat", "Swarm", "Files", "Run", "Preview", "Git", "Terminal").forEachIndexed { i, t -> Tab(tab == i, { tab = i }, text = { Text(t, maxLines = 1, softWrap = false) }) } }
         val m = Modifier.weight(1f).fillMaxWidth()
         val askClaude = { text: String -> chat.send(text); tab = 0 }
         when (tab) {
             0 -> ChatTab(chat, signIn, m)
-            1 -> FilesTab(app, name, m)
-            2 -> RunTab(app, name, m, { tab = 3 }, askClaude)
-            3 -> PreviewTab(app, name, m, askClaude)
-            4 -> ChangesTab(app, name, m)
+            1 -> SwarmTab(app, name, m, { tab = 5 }, antigravity)
+            2 -> FilesTab(app, name, m)
+            3 -> RunTab(app, name, m, { tab = 4 }, askClaude)
+            4 -> PreviewTab(app, name, m, askClaude)
+            5 -> GitTab(app, name, m, gitHub, askClaude)
             else -> TerminalScreen(app, name, Projects.guest(name), m)
         }
     } }

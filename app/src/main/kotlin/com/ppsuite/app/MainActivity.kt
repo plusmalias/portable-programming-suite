@@ -49,6 +49,8 @@ class MainActivity : ComponentActivity() {
     private fun Main() {
         val setup by app.linux.state.collectAsStateWithLifecycle()
         var route by rememberSaveable { mutableStateOf("projects") }
+        /** Where Back goes from the GitHub screen. */
+        var from by rememberSaveable { mutableStateOf("projects") }
         val wanted by app.openProject.collectAsStateWithLifecycle()
         LaunchedEffect(wanted, setup.ready) {
             val w = wanted ?: return@LaunchedEffect
@@ -63,9 +65,11 @@ class MainActivity : ComponentActivity() {
             !setup.ready -> SetupScreen(app, m)
             route == "login" -> TerminalScreen(app, "login", "/root", m, listOf("claude", "auth", "login")) { app.checkAccount(); home() }
             route == "terminal" -> TerminalScreen(app, "home", "/root", m)
+            route == "github" -> GitHubScreen(app, m) { route = from }
+            route == "antigravity" -> AntigravityScreen(app, m) { route = from }
             route == "tools" -> ToolkitsScreen(app, m)
-            route.startsWith("p/") -> ProjectScreen(app, route.removePrefix("p/"), m, home) { route = "login" }
-            else -> ProjectsScreen(app, m, { route = "p/$it" }, { route = "login" }, { route = "terminal" }, { route = "tools" })
+            route.startsWith("p/") -> ProjectScreen(app, route.removePrefix("p/"), m, home, { route = "login" }, { from = route; route = "github" }) { from = route; route = "antigravity" }
+            else -> ProjectsScreen(app, m, { route = "p/$it" }, { route = "login" }, { route = "terminal" }, { route = "tools" }) { from = "projects"; route = "github" }
         }
     }
 

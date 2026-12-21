@@ -1,0 +1,169 @@
+package com.ppsuite.core
+
+import kotlinx.serialization.json.*
+import java.io.File
+import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+enum class AgentTool(val label: String) { CLAUDE("Claude"), ANTIGRAVITY("Antigravity") }
+
+enum class AgentJob(val label: String, val brief: String) {
+    BUILDER("Builder", "Write the code that reaches the goal. Tell the others when something is ready to test or review."),
+    TESTER("Tester", "Write and run tests for what the others make. Tell whoever wrote the code exactly what fails and how to repeat it."),
+    REVIEWER("Reviewer", "Read what the others wrote and look for bugs, security holes and needless complexity. Tell the author; don't rewrite it yourself."),
+    DESIGNER("Designer", "Make it clear and pleasant to use: layout, wording, colour, and how it works for everyone."),
+    OTHER("Something else", ""),
+}
+
+/** [name] is also how the others address it. [session] lets Claude Code open the same conversation again. */
+data class Agent(val name: String, val job: AgentJob, val task: String, val tool: AgentTool, val model: String?, val mode: PermissionMode, val session: String) {
+    val brief get() = listOf(job.brief, task.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+}
+
+data class SwarmRun(val id: String, val project: String, val goal: String, /** The person's branch, and where it was at the start. */ val branch: String, val base: String, val agents: List<Agent>, val created: Long) {
+    val prefix get() = "swarm/$id/"
+    fun branchOf(a: Agent) = prefix + a.name
+    val combined get() = prefix + COMBINED
+
+    fun toJson() = buildJsonObject {
+        put("id", id); put("project", project); put("goal", goal); put("branch", branch); put("base", base); put("created", created)
+        putJsonArray("agents") { agents.forEach { a -> addJsonObject { put("name", a.name); put("job", a.job.name); put("task", a.task); put("tool", a.tool.name); put("model", a.model); put("mode", a.mode.name); put("session", a.session) } } }
+    }.toString()
+
+    companion object {
+        const val COMBINED = "combined"
+        const val MAX = 3
+        fun parse(text: String): SwarmRun? = runCatching {
+            val o = Protocol.json.parseToJsonElement(text) as JsonObject
+            SwarmRun(o.str("id")!!, o.str("project")!!, o.str("goal")!!, o.str("branch")!!, o.str("base")!!, o["agents"]!!.jsonArray.map { e -> val a = e.jsonObject
+                Agent(a.str("name")!!, AgentJob.valueOf(a.str("job")!!), a.str("task")!!, AgentTool.valueOf(a.str("tool")!!), a.str("model"), PermissionMode.valueOf(a.str("mode")!!), a.str("session")!!)
+            }, o["created"]!!.jsonPrimitive.long)
+        }.getOrNull()
+
+        private val NAME = Regex("[A-Za-z][A-Za-z0-9-]{0,11}")
+        private val RESERVED = setOf("all", "you", COMBINED)
+        /** Null when the team can start, otherwise what to change. */
+        fun problem(goal: String, agents: List<Agent>): String? = when {
+            goal.isBlank() -> "Say what the swarm should make or fix"
+            agents.size !in 2..MAX -> "Use 2 or $MAX agents"
+            agents.any { !NAME.matches(it.name) } -> "Names start with a letter and use up to 12 letters, numbers and dashes"
+            agents.any { it.name.lowercase() in RESERVED } -> "Choose a different name than all, you or combined"
+            agents.map { it.name.lowercase() }.toSet().size != agents.size -> "Give every agent its own name"
+            agents.any { it.brief.isEmpty() } -> "Describe every agent's job"
+            else -> null
+        }
+    }
+}
+
+enum class AgentState(val label: String) { STARTING("Starting"), WORKING("Working"), NEEDS_YOU("Needs you"), IDLE("Waiting"), DONE("Finished"), PAUSED("Messages paused"), STOPPED("Stopped") }
+
+data class SwarmMessage(val id: Int, val from: String, val to: String, val time: Long, val text: String)
+
+/** The swarm's shared folder. Agents use it through the `swarm` script (app/src/main/assets/swarm), which explains the files. */
+class SwarmBoard(private val dir: File) {
+    fun create(names: List<String>) {
+        for (n in names) File(dir, "inbox/$n").mkdirs()
+        for (n in listOf("all", "state", "count")) File(dir, n).mkdirs()
+        write(File(dir, "agents"), names.joinToString("") { "$it\n" })
+    }
+    private fun names() = File(dir, "agents").takeIf { it.isFile }?.readLines().orEmpty().filter { it.isNotBlank() }
+
+    /** A message from the person, to one agent or "all". */
+    fun post(to: String, text: String) = locked {
+        val names = names(); require(to == "all" || to in names)
+        val id = "%06d".format((messageFiles().lastOrNull()?.name?.toInt() ?: 0) + 1)
+        val body = "$YOU\n$to\n${System.currentTimeMillis() / 1000}\n${text.trim()}\n"
+        for (n in names) if (to == "all" || to == n) write(File(dir, "inbox/$n/$id"), body)
+        write(File(dir, "all/$id"), body)
+        // Someone is paying attention, so the agents may go on talking.
+        names.forEach(::keepGoing)
+    }
+
+    private fun messageFiles() = File(dir, "all").listFiles { f -> NUMBER.matches(f.name) }.orEmpty().sortedBy { it.name }
+    fun messageCount() = messageFiles().size
+    fun messages(): List<SwarmMessage> = messageFiles().mapNotNull { f ->
+        val p = runCatching { f.readText().split("\n", limit = 4) }.getOrNull()?.takeIf { it.size == 4 } ?: return@mapNotNull null
+        SwarmMessage(f.name.toInt(), p[0], p[1], p[2].toLongOrNull() ?: 0, p[3].trimEnd())
+    }
+    fun unread(name: String) = File(dir, "inbox/$name").list { _, n -> NUMBER.matches(n) }.orEmpty().size
+
+    /** The word the script wrote. "tool" means Antigravity started a tool, or is asking about it. */
+    fun rawState(name: String) = File(dir, "state/$name").takeIf { it.isFile }?.let { runCatching { it.readText().trim() }.getOrNull() }
+    fun state(name: String): AgentState = when (rawState(name)) { null -> AgentState.STARTING; "needs" -> AgentState.NEEDS_YOU; "idle" -> AgentState.IDLE; "done" -> AgentState.DONE; "paused" -> AgentState.PAUSED; else -> AgentState.WORKING }
+    fun setState(name: String, word: String) = write(File(dir, "state/$name"), "$word\n")
+    fun keepGoing(name: String) { File(dir, "count/$name").delete(); if (rawState(name) == "paused") setState(name, "idle") }
+    fun antigravitySession(name: String) = File(dir, "session/$name").takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun write(f: File, text: String) {
+        val tmp = File(f.parentFile, ".app-${f.name}"); tmp.writeText(text)
+        Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    private fun <T> locked(work: () -> T): T {
+        val lock = File(dir, "lock").toPath(); var tries = 0
+        while (true) try { Files.createDirectory(lock); break } catch (e: FileAlreadyExistsException) { if (++tries > 100) Files.deleteIfExists(lock); Thread.sleep(50) }
+        try { return work() } finally { Files.deleteIfExists(lock) }
+    }
+    companion object { const val YOU = "You"; private val NUMBER = Regex("\\d{6}") }
+}
+
+/** Everything a swarm does with Git. [at] gives the repository in a folder as Linux sees it. [copies] is where the agents' folders go. */
+class SwarmGit(private val run: SwarmRun, private val project: String, private val copies: String, private val at: (String) -> Repo) {
+    private val main = at(project)
+    fun folder(name: String) = "$copies/$name"
+
+    sealed interface Result {
+        /** [files] differ from the person's branch. [leftOut] looked private, so they weren't committed. */
+        data class Ready(val files: List<FileDiff>, val leftOut: List<String>) : Result
+        data class Conflict(val with: String, val files: List<String>) : Result
+    }
+
+    fun makeCopies() {
+        // Git still remembers copies whose folders were lost, such as when a start was interrupted.
+        main.forgetLostCopies()
+        try { for (a in run.agents) main.addCopy(folder(a.name), run.branchOf(a), run.base) } catch (e: Throwable) { runCatching { throwAway() }; throw e }
+    }
+
+    /** Commits what each agent left behind, then joins everything in a separate folder. Call it again after a conflict is fixed. */
+    fun combine(): Result {
+        val leftOut = ArrayList<String>()
+        for (a in run.agents) {
+            val r = at(folder(a.name)); val s = r.state() ?: throw IOException("${a.name}'s copy is gone")
+            if (s.conflicts) return Result.Conflict(a.name, s.changes.filter { it.kind == Change.Kind.CONFLICT }.map { it.path })
+            val private = s.changes.filter { PrivateFiles.looksPrivate(it.path) }
+            leftOut += private.map { "${a.name}: ${it.path}" }
+            if (s.changes.size > private.size) r.commit("${a.job.label}: work by ${a.name}", private)
+        }
+        val folder = folder(SwarmRun.COMBINED)
+        if (main.branches().none { it.name == run.combined }) main.addCopy(folder, run.combined, run.base)
+        val c = at(folder)
+        val s = c.state() ?: throw IOException("The combined copy is gone")
+        conflict(c)?.let { return Result.Conflict("the others", it) }
+        // Outside a merge, new files here only come from running the tests.
+        if (c.merging) c.commit("Combine the swarm's work") else if (edited(s)) c.commit("Fix the combined work", s.changes.filter { it.kind == Change.Kind.NEW })
+        // The person's own branch first: it may have moved on since the swarm began.
+        for ((who, ref) in listOf(run.branch to "refs/heads/${run.branch}") + run.agents.map { it.name to "refs/heads/${run.branchOf(it)}" })
+            if (!c.contains(ref) && !c.merge(ref, "Add the work of $who")) return Result.Conflict(who, conflict(c).orEmpty())
+        return Result.Ready(main.compare("refs/heads/${run.branch}", "refs/heads/${run.combined}"), leftOut)
+    }
+    private fun edited(s: RepoState) = s.changes.any { it.kind != Change.Kind.NEW }
+    private fun conflict(r: Repo) = r.state()!!.changes.filter { it.kind == Change.Kind.CONFLICT }.map { it.path }.ifEmpty { null }
+
+    /** Puts the combined work on the person's branch. The only thing here that touches it. */
+    fun accept() {
+        val s = main.state() ?: throw IOException("Git isn't tracking this project")
+        if (s.head.branch != run.branch) throw IOException("Switch back to ${run.branch} first")
+        if (s.changes.isNotEmpty()) throw IOException("Commit your own changes first")
+        if (at(folder(SwarmRun.COMBINED)).let { it.merging || edited(it.state()!!) }) throw IOException("The combined copy has changes that aren't reviewed yet. Combine again.")
+        if (!at(folder(SwarmRun.COMBINED)).contains("refs/heads/${run.branch}")) throw IOException("${run.branch} has new commits. Combine again.")
+        main.forwardTo("refs/heads/${run.combined}")
+    }
+
+    /** Removes the agents' folders and branches, and nothing else. */
+    fun throwAway() {
+        for (n in run.agents.map { it.name } + SwarmRun.COMBINED) main.removeCopy(folder(n))
+        main.dropBranches(run.prefix)
+    }
+}

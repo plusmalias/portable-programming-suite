@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 enum class Toolkit(val label: String, val detail: String, val packages: String, val program: String, val sizeMb: Int) {
     C("C and C++", "gcc, make and cmake", "build-base cmake", "usr/bin/gcc", 250),
     GO("Go", "The Go compiler and tools", "go", "usr/bin/go", 250),
+    GITHUB("GitHub", "Private repositories, pushing and pull requests", "github-cli", "usr/bin/gh", 40),
     RUST("Rust", "rustc and cargo", "rust cargo", "usr/bin/cargo", 700),
 }
 

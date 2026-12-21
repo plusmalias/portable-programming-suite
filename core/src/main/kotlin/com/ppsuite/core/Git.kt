@@ -1,6 +1,7 @@
 package com.ppsuite.core
 
-data class Change(val path: String, val kind: Kind) {
+/** [from] is the old name of a renamed file. */
+data class Change(val path: String, val kind: Kind, val from: String? = null) {
     enum class Kind(val label: String) { NEW("New"), EDITED("Edited"), DELETED("Deleted"), RENAMED("Renamed"), CONFLICT("Conflict") }
 }
 
@@ -13,7 +14,7 @@ object Git {
             if (p.length < 4) continue
             val code = p.substring(0, 2)
             // A rename is followed by its old name.
-            if ('R' in code || 'C' in code) i++
+            val from = if ('R' in code || 'C' in code) parts.getOrNull(i++) else null
             list += Change(p.substring(3), when {
                 code == "??" -> Change.Kind.NEW
                 'U' in code || code == "AA" || code == "DD" -> Change.Kind.CONFLICT
@@ -21,7 +22,7 @@ object Git {
                 'D' in code -> Change.Kind.DELETED
                 'A' in code || 'C' in code -> Change.Kind.NEW
                 else -> Change.Kind.EDITED
-            })
+            }, from.takeIf { 'R' in code })
         }
         return list
     }
@@ -51,6 +52,18 @@ object Names {
         taken.any { it.equals(name, ignoreCase = true) } -> "There is already a project with that name"
         else -> null
     }
+    private val branch = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+    /** Stricter than Git, so a name is always safe to use. Null when it's fine. */
+    fun branchProblem(name: String, taken: Collection<String>): String? = when {
+        name.isEmpty() -> "Enter a name"
+        !branch.matches(name) || ".." in name || "//" in name || "/." in name || name.endsWith("/") || name.endsWith(".") || name.split('/').any { it.endsWith(".lock") } -> "Use letters, numbers, dashes and slashes"
+        taken.any { it.equals(name, ignoreCase = true) } -> "There is already a branch with that name"
+        else -> null
+    }
+
+    /** "owner/name" is short for a repository on GitHub. */
+    fun cloneUrl(text: String): String = text.trim().let { if (Regex("[A-Za-z0-9-]+/[A-Za-z0-9._-]+").matches(it)) "https://github.com/$it" else it }
+
     /** The folder name `git clone` would use, or null if this isn't a link we can clone. */
     fun fromUrl(url: String): String? {
         val u = url.trim()

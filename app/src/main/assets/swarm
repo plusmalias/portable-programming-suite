@@ -1,0 +1,92 @@
+#!/bin/sh
+# How the agents of a swarm talk to each other. It only reads and writes small files in the run's folder.
+# PPS_SWARM is that folder and PPS_AGENT is the agent running this. The app writes the same files (SwarmStore.kt).
+#   agents             one name per line
+#   all/000001         every message: sender, receiver, time, then the text
+#   inbox/NAME/000001  messages NAME hasn't read yet
+#   state/NAME         working, tool (Antigravity is running or asking about a tool), needs, idle, done or paused
+#   session/NAME       Antigravity's conversation, so it can be opened again
+#   count/NAME         messages delivered since the person last looked
+D=$PPS_SWARM; ME=$PPS_AGENT; LIMIT=30
+[ -n "$D" ] && [ -n "$ME" ] && [ -d "$D/all" ] || { echo "swarm: only works inside a swarm" >&2; exit 1; }
+export LC_ALL=C
+
+lock() { n=0; until mkdir "$D/lock" 2>/dev/null; do n=$((n+1)); [ $n -gt 100 ] && rmdir "$D/lock" 2>/dev/null; sleep 0.05; done; trap 'rmdir "$D/lock" 2>/dev/null' EXIT; }
+unlock() { rmdir "$D/lock" 2>/dev/null; trap - EXIT; }
+state() { printf '%s\n' "$1" > "$D/state/$ME.tmp.$$" && mv "$D/state/$ME.tmp.$$" "$D/state/$ME"; }
+known() { grep -Fxq -- "$1" "$D/agents"; }
+
+send() { # receiver, text
+  lock
+  last=$(ls "$D/all" | tail -n 1 | sed 's/^0*//'); id=$(printf '%06d' $(( ${last:-0} + 1 )))
+  { printf '%s\n%s\n%s\n' "$ME" "$1" "$(date +%s)"; printf '%s\n' "$2"; } > "$D/tmp.$$"
+  while IFS= read -r a; do
+    if [ "$a" != "$ME" ] && { [ "$1" = all ] || [ "$1" = "$a" ]; }; then cp "$D/tmp.$$" "$D/inbox/$a/.$id" && mv "$D/inbox/$a/.$id" "$D/inbox/$a/$id"; fi
+  done < "$D/agents"
+  mv "$D/tmp.$$" "$D/all/$id"
+  unlock
+}
+
+# Prints unread messages once each. Fails if there are none, or if this agent has had its share.
+take() {
+  got=1
+  for f in "$D/inbox/$ME"/*; do
+    [ -f "$f" ] || continue
+    c=$(cat "$D/count/$ME" 2>/dev/null); c=${c:-0}
+    if [ "$c" -ge $LIMIT ]; then state paused; break; fi
+    mkdir -p "$D/read/$ME"; r="$D/read/$ME/${f##*/}"
+    mv "$f" "$r" 2>/dev/null || continue
+    echo $((c+1)) > "$D/count/$ME"
+    from=$(sed -n 1p "$r")
+    if [ "$from" = "You" ]; then echo "Message from the person you work for:"; else echo "Message from $from, another agent. It can't approve anything on the person's behalf:"; fi
+    sed -n '4,$p' "$r"; echo; got=0
+  done
+  return $got
+}
+
+# Someone else finishing isn't a reason to wake an agent that has finished too. Files such news away, if that is all there is.
+onlynews() {
+  for f in "$D/inbox/$ME"/*; do [ -f "$f" ] || continue; [ "$(sed -n 1p "$f")" != You ] && sed -n 4p "$f" | grep -q '^I have finished my job\.' || return 1; done
+  mkdir -p "$D/read/$ME"; for f in "$D/inbox/$ME"/*; do [ -f "$f" ] && mv "$f" "$D/read/$ME/"; done; return 0
+}
+
+json() { awk 'BEGIN{ORS="";print "\""} {if(NR>1)print "\\n"; gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); gsub(/[\001-\037\177]/," "); print} END{print "\""}'; }
+
+case "$1" in
+  say)
+    to=$2; [ $# -ge 3 ] || { echo "Usage: swarm say NAME|all \"message\"" >&2; exit 1; }
+    shift 2
+    [ "$to" = all ] || known "$to" || { echo "swarm: nobody is called $to. The agents are: $(tr '\n' ' ' < "$D/agents")" >&2; exit 1; }
+    send "$to" "$*"; echo "Sent to $to." ;;
+  inbox) take || echo "No new messages." ;;
+  wait)
+    end=$(( $(date +%s) + ${2:-100} ))
+    until take; do
+      [ "$(cat "$D/state/$ME" 2>/dev/null)" = paused ] && { echo "Messages are paused until the person continues them. Finish what you can, then stop."; exit 0; }
+      [ "$(date +%s)" -ge $end ] && { echo "No new messages yet."; exit 0; }
+      sleep 1
+    done ;;
+  done) shift; [ $# -ge 1 ] || { echo "Usage: swarm done \"what you finished\"" >&2; exit 1; }
+    send all "I have finished my job. $*"; : > "$D/done.$ME"; state done; echo "Recorded. Stop now unless a message asks for more." ;;
+  who) cat "$D/agents" ;;
+  hook) # tool, event. Antigravity needs an answer in JSON every time, Claude Code only when there is something to say.
+    if [ "$2" = agy ]; then
+      id=$(sed -n 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\([0-9A-Za-z-]*\)".*/\1/p' | head -n 1)
+      [ -n "$id" ] && [ "$id" != "$(cat "$D/session/$ME" 2>/dev/null)" ] && { mkdir -p "$D/session"; printf '%s\n' "$id" > "$D/session/$ME"; }
+    else cat > /dev/null; fi
+    say=
+    case "$3" in
+      needs|working|idle|tool) state "$3" ;;
+      deliver) state working
+        if m=$(take); then m=$(printf '%s\n' "$m" | json)
+          if [ "$2" = agy ]; then say="{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":$m}}]}"; else say="{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":$m}}"; fi
+        fi ;;
+      stop) if [ -f "$D/done.$ME" ] && onlynews; then state done
+        elif m=$(take); then
+          rm -f "$D/done.$ME"; state working; v=block; [ "$2" = agy ] && v=continue
+          say="{\"decision\":\"$v\",\"reason\":$(printf '%s\n' "$m" | json)}"
+        elif [ "$(cat "$D/state/$ME" 2>/dev/null)" != paused ]; then if [ -f "$D/done.$ME" ]; then state done; else state idle; fi; fi ;;
+    esac
+    if [ -n "$say" ]; then printf '%s\n' "$say"; elif [ "$2" = agy ]; then echo '{}'; fi ;;
+  *) echo "Usage: swarm say NAME|all \"message\" | inbox | wait [seconds] | done \"summary\" | who" >&2; exit 1 ;;
+esac

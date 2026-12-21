@@ -56,10 +56,10 @@ class Runner(private val app: App) {
     /** Asks nicely with Ctrl-C first, then insists. */
     fun stop(project: String) {
         val r = slot(project).run?.takeIf { it.running } ?: return
-        if (r.stopped) return r.session.finishIfRunning()
+        if (r.stopped) return app.terminals.end(r.session)
         r.stopped = true
         r.session.write("\u0003")
-        main.postDelayed({ if (r.running) r.session.finishIfRunning() }, 3000)
+        main.postDelayed({ if (r.running) app.terminals.end(r.session) }, 3000)
     }
 
     fun forget(project: String) { app.terminals.close(key(project)); slots.remove(project); prefs.edit().remove(project).apply() }

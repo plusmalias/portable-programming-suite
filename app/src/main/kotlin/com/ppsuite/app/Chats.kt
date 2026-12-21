@@ -1,10 +1,6 @@
 package com.ppsuite.app
 
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
-import android.content.Intent
 import android.util.Log
 import com.ppsuite.core.*
 import kotlinx.coroutines.*
@@ -145,13 +141,7 @@ class Chat(private val app: App, val project: String) {
     }
 
     private fun notify(title: String, text: String) {
-        if (app.visible) return
-        val nm = app.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel("attention", "Claude needs you or has finished", NotificationManager.IMPORTANCE_HIGH))
-        val open = PendingIntent.getActivity(app, project.hashCode(), Intent(app, MainActivity::class.java).putExtra("project", project),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        nm.notify(project, 2, Notification.Builder(app, "attention").setSmallIcon(R.drawable.ic_note).setContentTitle(title).setContentText(text)
-            .setContentIntent(open).setAutoCancel(true).build())
+        app.alert(project, 2, title, text)
     }
 
     fun clearNotification() = app.getSystemService(NotificationManager::class.java).cancel(project, 2)

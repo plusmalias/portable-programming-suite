@@ -5,9 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
@@ -23,8 +21,6 @@ import androidx.compose.ui.unit.dp
 import com.ppsuite.app.App
 import com.ppsuite.app.OpenFiles
 import com.ppsuite.app.Projects
-import com.ppsuite.core.Change
-import com.ppsuite.core.DiffLine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -102,34 +98,5 @@ fun FilesTab(app: App, project: String, modifier: Modifier = Modifier) {
             deleting = false
             scope.launch { open.closeUnder(rel(f)); withContext(Dispatchers.IO) { app.linux.deleteTree(f) }; tick++ }
         }, { deleting = false }, danger = true)
-    }
-}
-
-@Composable
-fun ChangesTab(app: App, project: String, modifier: Modifier = Modifier) {
-    var changes by remember { mutableStateOf<Result<List<Change>?>?>(null) }
-    var selected by remember { mutableStateOf<Change?>(null) }
-    var diff by remember { mutableStateOf<List<DiffLine>?>(null) }
-    var tick by remember { mutableIntStateOf(0) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(tick) { changes = withContext(Dispatchers.IO) { runCatching { app.projects.changes(project) } } }
-    LaunchedEffect(selected) { diff = null; selected?.let { c -> diff = withContext(Dispatchers.IO) { runCatching { app.projects.diff(project, c) }.getOrDefault(emptyList()) } } }
-    BackHandler(selected != null) { selected = null }
-    selected?.let { c ->
-        Column(modifier.verticalScroll(rememberScrollState()).padding(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) { IconButton({ selected = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to changes") }; Text(c.path) }
-            diff?.let { DiffView(it, limit = 400) } ?: Text("Loading", Modifier.padding(12.dp))
-        }
-        return
-    }
-    val r = changes
-    LazyColumn(modifier) {
-        item { Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(when { r == null -> "Checking"; r.isFailure -> "Could not read changes"; r.getOrNull() == null -> "Not tracked by Git"; r.getOrNull()!!.isEmpty() -> "Nothing changed since the last commit"; else -> "${r.getOrNull()!!.size} changed since the last commit" }, Modifier.weight(1f))
-            TextButton({ tick++ }) { Text("Refresh") }
-        } }
-        r?.exceptionOrNull()?.message?.let { item { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) } }
-        if (r != null && r.isSuccess && r.getOrNull() == null) item { Button({ scope.launch { withContext(Dispatchers.IO) { runCatching { app.projects.startGit(project) } }; tick++ } }, Modifier.padding(16.dp)) { Text("Start tracking") } }
-        items(r?.getOrNull().orEmpty()) { c -> ListItem({ Text(c.path) }, Modifier.clickable { selected = c }, supportingContent = { Text(c.kind.label) }) }
     }
 }
