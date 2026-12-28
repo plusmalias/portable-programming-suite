@@ -9,7 +9,16 @@ class SwarmLaunch(private val run: SwarmRun, private val board: String, private 
     fun brief(a: Agent) = buildString {
         append("You are ${a.name}, the ${a.job.label.lowercase()} in a team of agents that the user put together for this project. ")
         append("The others are ${run.agents.filter { it != a }.joinToString(" and ") { "${it.name} (${it.job.label.lowercase()}: ${it.brief})" }}.\n")
-        append("Each of you works in your own copy of the project, on your own Git branch. The app combines the branches when everyone is finished, and the user reviews the result. So commit your work often, stay inside this folder, keep to your own job, and agree with the others before you both change the same file. Don't push, and don't merge or switch branches.\n")
+        append("Each of you works in your own copy of the project, on your own Git branch. The app combines the branches when everyone is finished, and the user reviews the result. So commit your work often, stay inside this folder, keep to your own job, and agree with the others before you both change the same file. ")
+        append(if (run.flow != null) "Don't push or switch branches, and only merge a branch when the coordinator tells you to.\n" else "Don't push, and don't merge or switch branches.\n")
+        run.flow?.let { f ->
+            append("The app coordinates the team in stages: ${if (f.planFirst) "a plan the user approves, then " else ""}building, then everyone's work is combined and tested, then reviewed, and fixed again if the review asks, for up to ${f.maxRounds} rounds. ")
+            append("Messages from Coordinator are the app telling you your next step: follow them. Whenever you have nothing to do, ")
+            append(if (a.tool == AgentTool.CLAUDE) "keep running `swarm wait 540` with the Bash tool's timeout set to 600000, " else "keep running `swarm wait`, ")
+            append("so you hear the next step. Don't stop on your own. `swarm stage` shows the current stage, `swarm plan` prints the approved plan, and reviewers answer with `swarm verdict ok \"notes\"` or `swarm verdict fix \"what to fix\"`.\n")
+            if (f.helpers && a.tool == AgentTool.CLAUDE) append(HELPERS_BRIEF)
+            if (f.helpers && a.tool == AgentTool.ANTIGRAVITY) append("When your work could be split, ask a Claude teammate with `swarm say`: they can start helper agents.\n")
+        }
         append("The user gave you a command to talk to the team, and wants you to use it:\n")
         append("- swarm say NAME \"message\" (or: swarm say all \"message\")\n- swarm inbox shows new messages. Most also reach you by themselves.\n- swarm wait waits up to 100 seconds for one. Use it when you can't go on without an answer.\n- swarm done \"what you finished\" when your job is complete.\n")
         append("The others can't see your files until they are combined, so include what they need in the message, such as the exact text of an interface. `git show ${run.prefix}NAME:path` reads a file another agent has committed.\n")
@@ -35,6 +44,7 @@ class SwarmLaunch(private val run: SwarmRun, private val board: String, private 
                 add("--settings"); add("$files/claude.json")
                 add("--append-system-prompt"); add(brief(a))
                 a.model?.let { add("--model"); add(it) }
+                if (run.flow?.helpers == true) { add("--agents"); add(helpers(a)) }
                 if (resume == null) add(prompt(a))
             }
             AgentTool.ANTIGRAVITY -> {
@@ -51,8 +61,35 @@ class SwarmLaunch(private val run: SwarmRun, private val board: String, private 
 
     private fun handler(tool: String, event: String) = buildJsonObject { put("type", "command"); put("command", "$script hook $tool $event"); put("timeout", 20) }
 
+    /**
+     * Helper agents Claude Code may start itself, inside the same program. They inherit the agent's permission mode, so the
+     * person still approves what they do. Mixed models: Haiku to search, Sonnet for tests and clean-up, the agent's own for the rest.
+     */
+    fun helpers(a: Agent) = buildJsonObject {
+        val own = a.model ?: "inherit"
+        fun helper(name: String, model: String, description: String, prompt: String, tools: List<String>? = null) = putJsonObject(name) {
+            put("description", description); put("prompt", prompt); put("model", model)
+            tools?.let { t -> putJsonArray("tools") { t.forEach { add(it) } } }
+        }
+        val readOnly = listOf("Read", "Grep", "Glob")
+        helper("explorer", "haiku", "Finds where things are in the project and how they work. Read-only and fast; use it before changing unfamiliar code.",
+            "You explore a codebase for another agent. Find the files, functions and patterns it asks about and report them precisely, with paths and line numbers. Don't change anything.", readOnly)
+        helper("implementer", own, "Builds one well-scoped piece of work and commits it. Give it the exact files it owns and the interfaces to keep.",
+            "You implement one well-scoped piece of work for a lead agent. Only touch the files you were given. Keep to the interfaces you were told. Match the project's style. Run the relevant tests, commit with a clear message, and report what you changed and anything you couldn't do. Don't push, merge or switch branches.")
+        helper("test-writer", "sonnet", "Writes and runs tests for a piece of code, including edge cases and failure paths.",
+            "You write tests for code another agent names. Cover normal use, edge cases and failures, using the project's existing test framework. Run them, commit them, and report what passes and fails. Don't change the code under test.")
+        helper("reviewer", own, "Reviews a diff or files for real bugs: wrong logic, crashes, missed cases, broken behaviour. Read-only plus running tests.",
+            "You review code for real bugs only: wrong results, crashes, missed edge cases, races, broken behaviour, missing tests. For each, give the file and line, a concrete failing case, and the smallest fix. Say plainly when you find nothing. Don't change files.", readOnly + "Bash")
+        helper("simplifier", "sonnet", "Makes working code cleaner without changing what it does: removes duplication, dead code and needless complexity.",
+            "You simplify code that already works: remove duplication, dead code and needless layers, and make names clear. Behaviour must not change. Run the tests before and after; if they don't pass after, undo. Commit, and report what you changed.")
+        helper("security-checker", "sonnet", "Checks code for security problems: injection, secrets, unsafe input, path traversal, weak permissions. Read-only.",
+            "You check code for security problems: injection, leaked secrets, unchecked input, path traversal, unsafe file or network use, weak permissions. Report each with file, line, how it could be abused and the fix. Don't change files.", readOnly)
+    }.toString()
+
     /** Claude Code's settings for this run only. The person's own settings still apply. */
     fun claudeSettings() = buildJsonObject {
+        // Waiting for the coordinator's next step takes longer than a command's usual 2 minutes.
+        putJsonObject("env") { put("BASH_MAX_TIMEOUT_MS", "600000") }
         putJsonObject("permissions") {
             putJsonArray("allow") { add("Bash(swarm:*)") }
             putJsonArray("deny") { add("Bash(git push:*)"); add("Bash(gh:*)") }
@@ -80,6 +117,7 @@ class SwarmLaunch(private val run: SwarmRun, private val board: String, private 
     } }.toString()
 
     companion object {
+        const val HELPERS_BRIEF = "You have helper agents you can start yourself with the Agent tool: explorer (finds code, read-only), implementer (builds one piece and commits), test-writer, reviewer (finds real bugs), simplifier (cleans up without changing behaviour) and security-checker. Work like a lead: split big work into independent pieces and give them to helpers, several at once when they don't touch the same files. Give each one a complete brief (files it owns, interfaces, how to test), and check what comes back. Before you run `swarm done`, run the tests, then have the reviewer and simplifier helpers check your own diff and fix what is real. Keep small jobs to yourself: helpers use the user's plan limits.\n"
         /**
          * What Antigravity may run unasked in auto: looking around, saving work in Git, and running the project and its tests.
          * It checks every part of a chained command, and asks when one hides another. Deleting, downloading and installing aren't here, so they ask.

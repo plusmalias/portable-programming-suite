@@ -91,6 +91,29 @@ private fun Setup(app: App, s: Swarm, modifier: Modifier, git: () -> Unit, antig
                 }
             }
             if (s.team.size < SwarmRun.MAX) OutlinedButton({ s.addAgent() }) { Text("Add an agent") }
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp)) {
+                val f = s.flowSettings
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("How they work", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Choice("Workflow", f.planFirst, listOf(true, false), { if (it) "Plan first, then build" else "Build straight away" }) { s.flowSettings = f.copy(planFirst = it) }
+                        Choice("Review rounds", f.maxRounds, (1..FlowSettings.MAX_ROUNDS).toList(), { "up to $it" }) { s.flowSettings = f.copy(maxRounds = it) }
+                    }
+                    Text(
+                        (if (f.planFirst) "The first builder writes a plan and you approve it. " else "") +
+                            "Then they build, the app combines everyone's work and runs the tests, reviewers check it, and the builders fix what they find, until it passes or the rounds run out. You get it back to accept.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Agents may use helpers")
+                            Text("Claude agents can start their own helper agents to explore, build, test, review and tidy up in parallel. Uses your plan limits faster.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(f.helpers, { s.flowSettings = f.copy(helpers = it) })
+                    }
+                }
+            }
             if (uses && google == false) { Text("Antigravity isn't ready yet. It's Google's own program and needs your Google sign-in."); Button(antigravity) { Text("Set up Antigravity") } }
             Text("Each agent gets its own copy of what you last committed, so files Git ignores, such as .env, aren't included. A swarm uses your plan's limits much faster than one chat.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val need = 350L * s.team.size
@@ -130,18 +153,22 @@ private fun Panes(app: App, s: Swarm, modifier: Modifier) {
         if (!keyboard) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton({ talking = true }) { Text(if (s.messages.isEmpty()) "Messages" else "Messages (${s.messages.size})") }
-                TextButton({ s.combine() }, enabled = s.canCombine) { Text("Combine") }
+                if (run.flow == null) TextButton({ s.combine() }, enabled = s.canCombine) { Text("Combine") }
                 Spacer(Modifier.weight(1f))
                 if (s.anyRunning) TextButton({ s.stopAll() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Stop all") } else TextButton({ s.reopenAll() }) { Text("Continue") }
                 Box {
                     IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "More") }
-                    DropdownMenu(menu, { menu = false }) { DropdownMenuItem({ Text("Throw the swarm away") }, { menu = false; ask = "discard" }) }
+                    DropdownMenu(menu, { menu = false }) {
+                        if (run.flow != null) DropdownMenuItem({ Text("Combine now and review") }, { menu = false; s.showResult() })
+                        DropdownMenuItem({ Text("Throw the swarm away") }, { menu = false; ask = "discard" })
+                    }
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
         s.busy?.let { Text(it, Modifier.padding(horizontal = 16.dp)); LinearProgressIndicator(Modifier.fillMaxWidth()) }
         s.error?.let { e -> Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { Text(e, Modifier.weight(1f), color = MaterialTheme.colorScheme.error); TextButton({ s.error = null }) { Text("OK") } } }
+        if (run.flow != null && !keyboard) FlowBar(app, s, run)
         // The keyboard leaves room for only one terminal.
         val shown = if (big || keyboard) s.agents.filter { it.agent.name == chosen } else s.agents
         val pane: @Composable (AgentView, Modifier) -> Unit = { v, m ->
@@ -153,6 +180,72 @@ private fun Panes(app: App, s: Swarm, modifier: Modifier) {
         s.agents.firstOrNull { it.agent.name == chosen }?.let { v -> KeyRow(app, keys.getValue(chosen), answers = true) { s.typed(v, it) } }
     } }
     if (ask == "discard") Confirm("Throw the swarm away?", "Deletes all the work these agents did. Your own branch, ${run.branch}, isn't touched.", "Throw away", { ask = null; s.throwAway() }, { ask = null }, danger = true)
+}
+
+/** Where the workflow is, and what the person can do there. */
+@Composable
+private fun FlowBar(app: App, s: Swarm, run: SwarmRun) {
+    val st = s.flow ?: return
+    val f = run.flow ?: return
+    var reading by remember { mutableStateOf(false) }
+    val stages = listOfNotNull(Stage.PLAN.takeIf { f.planFirst }, Stage.BUILD, Stage.COMBINE, Stage.TEST, Stage.REVIEW, Stage.READY)
+    val at = stages.indexOf(if (st.stage == Stage.PLAN_READY) Stage.PLAN else st.stage)
+    val needs = st.stage == Stage.NEEDS_YOU || st.stage == Stage.PLAN_READY
+    Surface(color = if (needs) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(st.stage.label + if (st.paused) " (paused)" else "", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text("Round ${st.round} of ${maxOf(f.maxRounds, st.round)}", style = MaterialTheme.typography.labelMedium)
+            }
+            if (at >= 0) LinearProgressIndicator({ (at + 1f) / stages.size }, Modifier.fillMaxWidth())
+            if (st.note.isNotEmpty()) Text(st.note, style = MaterialTheme.typography.bodySmall)
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                when {
+                    st.paused -> Button({ s.resumeFlow() }) { Text("Resume") }
+                    st.stage == Stage.PLAN_READY -> Button({ reading = true }) { Text("Read the plan") }
+                    st.stage == Stage.NEEDS_YOU && st.hold == Hold.CONFLICT -> {
+                        s.flowConflict?.let { c -> Button({ s.fixConflict(c) }, enabled = s.extra?.isRunning != true) { Text("Ask Claude to fix it") } }
+                        OutlinedButton({ s.resumeFlow() }, enabled = s.extra?.isRunning != true) { Text("Continue") }
+                    }
+                    st.stage == Stage.NEEDS_YOU && st.hold == Hold.OUT_OF_ROUNDS -> {
+                        Button({ s.resumeFlow() }) { Text("One more round") }
+                        OutlinedButton({ s.showResult() }, enabled = s.busy == null) { Text("Review it myself") }
+                    }
+                    st.stage == Stage.READY -> Button({ s.showResult() }, enabled = s.busy == null) { Text("Review the result") }
+                    else -> TextButton({ s.pauseFlow() }) { Text("Pause workflow") }
+                }
+            }
+            if (st.stage == Stage.NEEDS_YOU && st.hold == Hold.OUT_OF_ROUNDS && st.findings.isNotBlank())
+                Text("Still asked for:\n" + st.findings, style = MaterialTheme.typography.bodySmall, maxLines = 6)
+        }
+    }
+    // Tests and conflict fixes run in a terminal of their own.
+    s.extra?.let { x ->
+        val keys = remember(x) { Keys() }
+        val baseSp = app.settings.state.collectAsStateWithLifecycle().value.terminalFontSp
+        Text(if (s.extraIsTest) "Tests on the combined work" else "Claude fixing the clash", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+        TerminalPane(app, x, keys, Modifier.fillMaxWidth().height(180.dp), textSp = (baseSp - 3).coerceAtLeast(9))
+        if (!s.extraIsTest) KeyRow(app, keys, answers = true)
+    }
+    if (reading) PlanDialog(s.plan.orEmpty(), { reading = false; s.approvePlan() }, { note -> reading = false; s.revisePlan(note) }) { reading = false }
+}
+
+@Composable
+private fun PlanDialog(plan: String, start: () -> Unit, change: (String) -> Unit, close: () -> Unit) {
+    var note by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("The plan") },
+        text = {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                MarkdownView(plan)
+                OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Changes you want (optional)") }, minLines = 2, maxLines = 5)
+            }
+        },
+        confirmButton = { if (note.isBlank()) Button(start) { Text("Start building") } else Button({ change(note) }) { Text("Ask for changes") } },
+        dismissButton = { TextButton(close) { Text("Not yet") } },
+    )
 }
 
 @Composable

@@ -22,7 +22,8 @@ data class Agent(val name: String, val job: AgentJob, val task: String, val tool
     val brief get() = listOf(job.brief, task.trim()).filter { it.isNotEmpty() }.joinToString(" ")
 }
 
-data class SwarmRun(val id: String, val project: String, val goal: String, /** The person's branch, and where it was at the start. */ val branch: String, val base: String, val agents: List<Agent>, val created: Long) {
+data class SwarmRun(val id: String, val project: String, val goal: String, /** The person's branch, and where it was at the start. */ val branch: String, val base: String, val agents: List<Agent>, val created: Long,
+    /** How the team works. Null for swarms started before workflows existed: the agents just talk. */ val flow: FlowSettings? = null) {
     val prefix get() = "swarm/$id/"
     fun branchOf(a: Agent) = prefix + a.name
     val combined get() = prefix + COMBINED
@@ -30,6 +31,7 @@ data class SwarmRun(val id: String, val project: String, val goal: String, /** T
     fun toJson() = buildJsonObject {
         put("id", id); put("project", project); put("goal", goal); put("branch", branch); put("base", base); put("created", created)
         putJsonArray("agents") { agents.forEach { a -> addJsonObject { put("name", a.name); put("job", a.job.name); put("task", a.task); put("tool", a.tool.name); put("model", a.model); put("mode", a.mode.name); put("session", a.session) } } }
+        flow?.let { put("flow", it.toJson()) }
     }.toString()
 
     companion object {
@@ -39,17 +41,18 @@ data class SwarmRun(val id: String, val project: String, val goal: String, /** T
             val o = Protocol.json.parseToJsonElement(text) as JsonObject
             SwarmRun(o.str("id")!!, o.str("project")!!, o.str("goal")!!, o.str("branch")!!, o.str("base")!!, o["agents"]!!.jsonArray.map { e -> val a = e.jsonObject
                 Agent(a.str("name")!!, AgentJob.valueOf(a.str("job")!!), a.str("task")!!, AgentTool.valueOf(a.str("tool")!!), a.str("model"), PermissionMode.valueOf(a.str("mode")!!), a.str("session")!!)
-            }, o["created"]!!.jsonPrimitive.long)
+            }, o["created"]!!.jsonPrimitive.long, FlowSettings.parse(o["flow"] as? JsonObject))
         }.getOrNull()
 
         private val NAME = Regex("[A-Za-z][A-Za-z0-9-]{0,11}")
-        private val RESERVED = setOf("all", "you", COMBINED)
+        private val RESERVED = setOf("all", "you", "coordinator", COMBINED)
         /** Null when the team can start, otherwise what to change. */
         fun problem(goal: String, agents: List<Agent>): String? = when {
             goal.isBlank() -> "Say what the swarm should make or fix"
             agents.size !in 2..MAX -> "Use 2 or $MAX agents"
             agents.any { !NAME.matches(it.name) } -> "Names start with a letter and use up to 12 letters, numbers and dashes"
-            agents.any { it.name.lowercase() in RESERVED } -> "Choose a different name than all, you or combined"
+            agents.any { it.name.lowercase() in RESERVED } -> "Choose a different name than all, you, coordinator or combined"
+            agents.all { it.job == AgentJob.REVIEWER } -> "Give at least one agent a job other than Reviewer"
             agents.map { it.name.lowercase() }.toSet().size != agents.size -> "Give every agent its own name"
             agents.any { it.brief.isEmpty() } -> "Describe every agent's job"
             else -> null
@@ -65,21 +68,40 @@ data class SwarmMessage(val id: Int, val from: String, val to: String, val time:
 class SwarmBoard(private val dir: File) {
     fun create(names: List<String>) {
         for (n in names) File(dir, "inbox/$n").mkdirs()
-        for (n in listOf("all", "state", "count")) File(dir, n).mkdirs()
+        for (n in listOf("all", "state", "count", "verdict")) File(dir, n).mkdirs()
         write(File(dir, "agents"), names.joinToString("") { "$it\n" })
     }
     private fun names() = File(dir, "agents").takeIf { it.isFile }?.readLines().orEmpty().filter { it.isNotBlank() }
 
-    /** A message from the person, to one agent or "all". */
-    fun post(to: String, text: String) = locked {
-        val names = names(); require(to == "all" || to in names)
+    /** A message from the person, or from the app's [SwarmFlow.COORDINATOR], to one agent or "all". */
+    fun post(to: String, text: String, from: String = YOU) = locked {
+        val names = names(); require(to == "all" || to in names); require(from == YOU || from == SwarmFlow.COORDINATOR)
         val id = "%06d".format((messageFiles().lastOrNull()?.name?.toInt() ?: 0) + 1)
-        val body = "$YOU\n$to\n${System.currentTimeMillis() / 1000}\n${text.trim()}\n"
+        val body = "$from\n$to\n${System.currentTimeMillis() / 1000}\n${text.trim()}\n"
         for (n in names) if (to == "all" || to == n) write(File(dir, "inbox/$n/$id"), body)
         write(File(dir, "all/$id"), body)
         // Someone is paying attention, so the agents may go on talking.
-        names.forEach(::keepGoing)
+        if (from == YOU) names.forEach(::keepGoing)
     }
+
+    // ---- what a workflow reads and writes ----
+    fun clearPlan() { File(dir, "plan.md").delete() }
+    /** Whether NAME has an unread message from the person or the coordinator: worth waking a stopped agent for. */
+    fun needsWaking(name: String) = File(dir, "inbox/$name").listFiles { f -> NUMBER.matches(f.name) }.orEmpty()
+        .any { f -> runCatching { f.useLines { it.firstOrNull() } }.getOrNull().let { it == YOU || it == SwarmFlow.COORDINATOR } }
+    fun plan(): String? = File(dir, "plan.md").takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }?.takeIf { it.isNotBlank() }
+    /** Agents that ran `swarm done` since their marks were last cleared. */
+    fun done(): Set<String> = names().filter { File(dir, "done.$it").exists() }.toSet()
+    fun reopen(names: List<String>) { for (n in names) File(dir, "done.$n").delete() }
+    fun verdicts(): Map<String, Verdict> = names().mapNotNull { n ->
+        val p = File(dir, "verdict/$n").takeIf { it.isFile }?.let { runCatching { it.readText().split("\n", limit = 3) }.getOrNull() } ?: return@mapNotNull null
+        val round = p.getOrNull(0)?.trim()?.toIntOrNull() ?: return@mapNotNull null
+        n to Verdict(round, p.getOrNull(1)?.trim() == "ok", p.getOrNull(2)?.trim().orEmpty())
+    }.toMap()
+    /** What `swarm stage` prints and which round `swarm verdict` records. */
+    fun setStage(round: Int, text: String) { write(File(dir, "round"), "$round\n"); write(File(dir, "stage"), text.trim() + "\n") }
+    fun flow(): FlowState? = File(dir, "flow.json").takeIf { it.isFile }?.let { runCatching { FlowState.parse(it.readText()) }.getOrNull() }
+    fun saveFlow(s: FlowState) = write(File(dir, "flow.json"), s.toJson())
 
     private fun messageFiles() = File(dir, "all").listFiles { f -> NUMBER.matches(f.name) }.orEmpty().sortedBy { it.name }
     fun messageCount() = messageFiles().size

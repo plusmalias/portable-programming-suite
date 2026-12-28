@@ -50,18 +50,34 @@ class Swarm(private val app: App, val project: String) {
     private val openedAt = HashMap<String, Long>()
     private var watching: Work? = null
 
+    // ---- the workflow ----
+    /** Where the coordinator has got to. Null for swarms without a workflow. */
+    var flow by mutableStateOf<FlowState?>(null); private set
+    /** The clash that stopped the workflow, for "Ask Claude to fix it". */
+    var flowConflict by mutableStateOf<SwarmGit.Result.Conflict?>(null); private set
+    var plan by mutableStateOf<String?>(null); private set
+    private var flowWorking = false
+    private var flowTesting = false
+    private var lastReady: SwarmGit.Result.Ready? = null
+    private val wokenAt = HashMap<String, Long>()
+
     init {
         app.terminals.bells += { s -> agents.firstOrNull { it.session === s }?.let { if (it.agent.tool == AgentTool.ANTIGRAVITY && board.rawState(it.agent.name) == "tool") { board.setState(it.agent.name, "needs"); look() } } }
         app.terminals.watchers += { s -> if (s === extra && !s.isRunning) extraExit = s.exitStatus }
         app.scope.launch(Dispatchers.Main) {
             run = withContext(Dispatchers.IO) { File(host, "run.json").takeIf { it.isFile }?.let { SwarmRun.parse(it.readText()) } }
-            loaded = true; watch()
+            flow = withContext(Dispatchers.IO) { board.flow() }
+            loaded = true
+            // The app stopped between creating the swarm and sending the first steps.
+            run?.let { r -> if (flow == null && r.flow != null) engine(r)?.let { apply(it.start()) } }
+            watch()
         }
     }
 
     // The form, kept here so switching tabs never loses it.
     var goal by mutableStateOf("")
     var team by mutableStateOf(prefs.getString("team2", null)?.let { SwarmRun.parse(it)?.agents } ?: listOf(member(AgentJob.BUILDER), member(AgentJob.TESTER)))
+    var flowSettings by mutableStateOf(prefs.getString("flow", null)?.let { runCatching { FlowSettings.parse(Protocol.json.parseToJsonElement(it) as kotlinx.serialization.json.JsonObject) }.getOrNull() } ?: FlowSettings())
     private fun member(j: AgentJob) = Agent(j.label, j, "", AgentTool.CLAUDE, null, PermissionMode.AUTO, "")
     fun addAgent() {
         val job = listOf(AgentJob.REVIEWER, AgentJob.TESTER, AgentJob.BUILDER, AgentJob.DESIGNER).first { j -> team.none { it.name.equals(j.label, ignoreCase = true) } }
@@ -89,7 +105,7 @@ class Swarm(private val app: App, val project: String) {
             if (!s.head.hasCommits) throw IOException("Make a first commit in the Git tab, so the agents have something to copy")
             if (s.changes.isNotEmpty()) throw IOException("Commit your changes in the Git tab first. The agents only get what is committed")
             if (app.projects.gitUser() == null) throw IOException("Git needs your name and email first. Add them in the Git tab")
-            val r = SwarmRun(java.lang.Long.toString(System.currentTimeMillis() / 1000, 36), project, goal.trim(), s.head.branch ?: throw IOException("Switch to a branch in the Git tab first"), app.projects.repo(project).commitId(), agents, System.currentTimeMillis())
+            val r = SwarmRun(java.lang.Long.toString(System.currentTimeMillis() / 1000, 36), project, goal.trim(), s.head.branch ?: throw IOException("Switch to a branch in the Git tab first"), app.projects.repo(project).commitId(), agents, System.currentTimeMillis(), flowSettings.clamped())
             if (host.exists()) app.linux.deleteTree(host)
             File(host, "copies").mkdirs(); File(host, "files/no-github").mkdirs()
             try {
@@ -99,8 +115,10 @@ class Swarm(private val app: App, val project: String) {
             } catch (e: Throwable) { app.linux.deleteTree(host); throw e }
             r
         }
-        prefs.edit().putString("team2", r.toJson()).apply()
-        run = r; result = null; this.goal = ""
+        prefs.edit().putString("team2", r.toJson()).putString("flow", flowSettings.clamped().toJson().toString()).apply()
+        run = r; result = null; this.goal = ""; flowConflict = null; lastReady = null; plan = null
+        // The first steps are waiting in each agent's inbox when it starts.
+        r.flow?.let { f -> apply(SwarmFlow(r, f).start()) }
         queue += agents.map { it to false }; watch()
     }
 
@@ -138,6 +156,7 @@ class Swarm(private val app: App, val project: String) {
         watching = app.scope.launch(Dispatchers.Main) {
             while (isActive && run != null) {
                 look()
+                stepFlow()
                 val r = run ?: break
                 // The next agent starts when the one before it has settled.
                 val before = agents.firstOrNull { it.agent.name == starting }
@@ -151,6 +170,121 @@ class Swarm(private val app: App, val project: String) {
             }
         }
     }
+    private fun engine(r: SwarmRun) = r.flow?.let { SwarmFlow(r, it) }
+
+    /** Saves the coordinator's new state and does what it asked. */
+    private fun apply(step: Step) {
+        val r = run ?: return
+        val (st, actions) = step
+        flow = st
+        val stageText = buildString {
+            append(st.stage.label); r.flow?.let { append(", round ${st.round} of ${it.maxRounds}") }
+            if (st.paused) append(" (paused by the person)"); if (st.note.isNotEmpty()) append(". ${st.note}")
+        }
+        runCatching { board.saveFlow(st); board.setStage(st.round, stageText) }
+        for (a in actions) runCatching {
+            when (a) {
+                is FlowAction.Say -> {
+                    board.post(a.to, a.text, SwarmFlow.COORDINATOR)
+                    // A new stage is a fresh start for the agents' message share too.
+                    (if (a.to == "all") r.agents.map { it.name } else listOf(a.to)).forEach(board::keepGoing)
+                }
+                is FlowAction.Reopen -> board.reopen(a.names)
+                FlowAction.ClearPlan -> board.clearPlan()
+                is FlowAction.Alert -> app.alert(project, 3, a.title, a.text)
+            }
+        }.onFailure { error = it.message }
+        if (st.stage == Stage.READY && result == null) lastReady?.let { result = it }
+        look()
+    }
+
+    /** One step of the workflow. Runs every second with the watcher. */
+    private fun stepFlow() {
+        val r = run ?: return
+        val e = engine(r) ?: return
+        val st = flow ?: return
+        if (st.paused || busy != null || flowWorking) return
+        wake()
+        // True only while nothing changed since this step began: the swarm, its stage and the pause.
+        fun still() = run === r && flow?.stage == st.stage && flow?.paused == false
+        when (st.stage) {
+            Stage.PLAN, Stage.PLAN_READY, Stage.BUILD, Stage.REVIEW -> {
+                plan = board.plan()
+                val next = e.tick(st, board.done(), board.verdicts(), plan)
+                if (next.first != st || next.second.isNotEmpty()) apply(next)
+            }
+            Stage.COMBINE -> {
+                flowWorking = true
+                app.scope.launch(Dispatchers.Main) {
+                    val out = runCatching { withContext(Dispatchers.IO) { git(r).combine() } }
+                    flowWorking = false
+                    if (!still()) return@launch
+                    out.onFailure { error = "Combining: ${it.message}"; apply(e.pause(st) to emptyList()) }
+                    out.onSuccess { res ->
+                        when (res) {
+                            is SwarmGit.Result.Ready -> { lastReady = res; flowConflict = null; apply(e.combined(st, null)) }
+                            is SwarmGit.Result.Conflict -> { flowConflict = res; apply(e.combined(st, res.with, res.files)) }
+                        }
+                    }
+                }
+            }
+            Stage.TEST -> when {
+                // The test terminal was closed before it reported back: run the tests again.
+                flowTesting && extra == null -> flowTesting = false
+                flowTesting && extraExit != null -> {
+                    flowTesting = false
+                    val tail = runCatching { extra?.emulator?.screen?.transcriptText.orEmpty() }.getOrDefault("")
+                    apply(e.tested(st, extraExit == 0, tail))
+                }
+                !flowTesting -> {
+                    flowWorking = true
+                    app.scope.launch(Dispatchers.Main) {
+                        val c = withContext(Dispatchers.IO) { runCatching { testCommand() }.getOrNull() }
+                        flowWorking = false
+                        if (!still()) return@launch
+                        if (c == null) apply(e.tested(st, null, "")) else { test(c); flowTesting = true }
+                    }
+                }
+            }
+            Stage.READY -> if (result == null && lastReady == null && !flowWorking) {
+                // After the app was restarted: combine once more to show the result.
+                flowWorking = true
+                app.scope.launch(Dispatchers.Main) {
+                    val res = runCatching { withContext(Dispatchers.IO) { git(r).combine() } }.getOrNull()
+                    flowWorking = false
+                    if (run !== r) return@launch
+                    if (res is SwarmGit.Result.Ready) { lastReady = res; result = res } else if (res != null) result = res
+                }
+            }
+            Stage.NEEDS_YOU -> {}
+        }
+    }
+
+    /**
+     * Combines afresh and shows the work to accept: the person's branch may have moved, or the tests may have changed a file.
+     * Agents may still be waiting for the coordinator, which is safe to combine around.
+     */
+    fun showResult() {
+        val r = run ?: return
+        if (flowWorking) return
+        closeExtra(); flowTesting = false; act("Combining the work") { result = withContext(Dispatchers.IO) { git(r).combine() }.also { if (it is SwarmGit.Result.Ready) lastReady = it } }
+    }
+
+    /**
+     * In a workflow, an agent that has stopped only hears its next step if something types into its terminal. This types the
+     * same line as the Nudge button, only when the person or the coordinator wrote to it, and never while it's asking anything.
+     */
+    private fun wake() {
+        val now = SystemClock.elapsedRealtime()
+        for (v in agents) if (canNudge(v) && board.needsWaking(v.agent.name) && now - (wokenAt[v.agent.name] ?: 0) > 45_000) { wokenAt[v.agent.name] = now; nudge(v.agent) }
+    }
+
+    fun approvePlan() { val r = run ?: return; val st = flow ?: return; val p = board.plan() ?: return; engine(r)?.let { apply(it.approvePlan(st, p)) } }
+    fun revisePlan(note: String) { val r = run ?: return; val st = flow ?: return; val p = board.plan() ?: return; if (note.isNotBlank()) engine(r)?.let { apply(it.revisePlan(st, p, note)) } }
+    fun pauseFlow() { val r = run ?: return; val st = flow ?: return; engine(r)?.let { apply(it.pause(st) to emptyList()) } }
+    /** Resumes after a pause, combines again after a conflict, or allows one more review round. */
+    fun resumeFlow() { val r = run ?: return; val st = flow ?: return; engine(r)?.let { closeExtra(); flowTesting = false; apply(it.resume(st)) } }
+
     /** The screen calls this when it appears. */
     fun appear() { if (run != null) { look(); watch() } }
 
@@ -200,7 +334,8 @@ class Swarm(private val app: App, val project: String) {
         closeExtra(); extraIsTest = test
         extra = app.terminals.open(key(SwarmRun.COMBINED), "$guest/copies/${SwarmRun.COMBINED}", guestCommand, if (test) "Testing $project" else "Claude is fixing a conflict in $project", env)
     }
-    fun test(c: RunChoice) = openExtra(true, listOf("/bin/bash", "-lc", c.command))
+    // CI=1 makes runners such as vitest finish instead of watching for changes.
+    fun test(c: RunChoice) = openExtra(true, listOf("/bin/bash", "-lc", c.command), mapOf("CI" to "1"))
     fun fixConflict(c: SwarmGit.Result.Conflict) = openExtra(false, listOf("claude", "--permission-mode", PermissionMode.ASK.cli,
         "Several agents worked on this project on separate branches, and their work is being merged here. These files have conflicts with ${c.with}'s work:\n\n${c.files.joinToString("\n") { "- $it" }}\n\nThe goal was: ${run?.goal}\n\nResolve them so the intent of both sides is kept, finish the merge commit, and tell me what you decided. Don't push."))
 
@@ -212,7 +347,7 @@ class Swarm(private val app: App, val project: String) {
     private suspend fun end(r: SwarmRun) {
         stopAll(); extraExit = null
         withContext(Dispatchers.IO) { git(r).throwAway(); app.linux.deleteTree(host) }
-        run = null; result = null; look()
+        run = null; result = null; flow = null; flowConflict = null; lastReady = null; plan = null; flowTesting = false; look()
     }
     /** The project is being deleted. */
     suspend fun forget() { stopAll(); run = null; watching?.cancel(); withContext(Dispatchers.IO) { if (host.exists()) app.linux.deleteTree(host) } }

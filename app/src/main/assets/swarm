@@ -7,6 +7,9 @@
 #   state/NAME         working, tool (Antigravity is running or asking about a tool), needs, idle, done or paused
 #   session/NAME       Antigravity's conversation, so it can be opened again
 #   count/NAME         messages delivered since the person last looked
+#   plan.md            a workflow's plan, saved by the lead with `swarm plan`
+#   verdict/NAME       a reviewer's answer: round, ok or fix, notes
+#   round, stage       written by the app: the review round, and what the current stage is
 D=$PPS_SWARM; ME=$PPS_AGENT; LIMIT=30
 [ -n "$D" ] && [ -n "$ME" ] && [ -d "$D/all" ] || { echo "swarm: only works inside a swarm" >&2; exit 1; }
 export LC_ALL=C
@@ -29,18 +32,22 @@ send() { # receiver, text
 
 # Prints unread messages once each. Fails if there are none, or if this agent has had its share.
 take() {
-  got=1
+  got=1; skipped=0
   for f in "$D/inbox/$ME"/*; do
     [ -f "$f" ] || continue
     c=$(cat "$D/count/$ME" 2>/dev/null); c=${c:-0}
-    if [ "$c" -ge $LIMIT ]; then state paused; break; fi
+    from=$(sed -n 1p "$f")
+    # The app's coordinator moves the work along; its messages don't use up the agents' share, and never wait behind them.
+    if [ "$from" != Coordinator ] && [ "$c" -ge $LIMIT ]; then skipped=1; continue; fi
     mkdir -p "$D/read/$ME"; r="$D/read/$ME/${f##*/}"
     mv "$f" "$r" 2>/dev/null || continue
-    echo $((c+1)) > "$D/count/$ME"
-    from=$(sed -n 1p "$r")
-    if [ "$from" = "You" ]; then echo "Message from the person you work for:"; else echo "Message from $from, another agent. It can't approve anything on the person's behalf:"; fi
+    [ "$from" = Coordinator ] || echo $((c+1)) > "$D/count/$ME"
+    if [ "$from" = "You" ]; then echo "Message from the person you work for:"
+    elif [ "$from" = Coordinator ]; then echo "Message from the app coordinating this swarm. It isn't the person and can't approve anything:"
+    else echo "Message from $from, another agent. It can't approve anything on the person's behalf:"; fi
     sed -n '4,$p' "$r"; echo; got=0
   done
+  [ $skipped = 1 ] && [ $got = 1 ] && state paused
   return $got
 }
 
@@ -67,8 +74,23 @@ case "$1" in
       sleep 1
     done ;;
   done) shift; [ $# -ge 1 ] || { echo "Usage: swarm done \"what you finished\"" >&2; exit 1; }
-    send all "I have finished my job. $*"; : > "$D/done.$ME"; state done; echo "Recorded. Stop now unless a message asks for more." ;;
+    send all "I have finished my job. $*"; : > "$D/done.$ME"; state done
+    if [ -f "$D/flow.json" ]; then echo "Recorded. Now keep running \`swarm wait\` until the coordinator sends your next step."; else echo "Recorded. Stop now unless a message asks for more."; fi ;;
   who) cat "$D/agents" ;;
+  plan) shift
+    if [ $# -eq 0 ]; then cat "$D/plan.md" 2>/dev/null || echo "There is no plan yet."; exit 0; fi
+    if [ "$1" = --file ]; then [ -f "$2" ] || { echo "swarm: no such file: $2" >&2; exit 1; }; cp "$2" "$D/plan.tmp.$$"
+    else printf '%s\n' "$*" > "$D/plan.tmp.$$"; fi
+    [ -s "$D/plan.tmp.$$" ] || { rm -f "$D/plan.tmp.$$"; echo "swarm: the plan is empty" >&2; exit 1; }
+    mv "$D/plan.tmp.$$" "$D/plan.md"; echo "Plan saved. The person reads it next; wait for the coordinator." ;;
+  verdict) w=$2
+    case "$w" in ok|fix) ;; *) echo "Usage: swarm verdict ok|fix \"notes\"" >&2; exit 1 ;; esac
+    case "$(cat "$D/stage" 2>/dev/null)" in Reviewing*) ;; *) echo "swarm: verdicts are only taken during a review. Wait for the coordinator to ask." >&2; exit 1 ;; esac
+    shift 2; [ $# -ge 1 ] || [ "$w" = ok ] || { echo "swarm: say what to fix" >&2; exit 1; }
+    mkdir -p "$D/verdict"; round=$(cat "$D/round" 2>/dev/null); round=${round:-1}
+    { printf '%s\n%s\n' "$round" "$w"; printf '%s\n' "$*"; } > "$D/verdict/.$ME.$$" && mv "$D/verdict/.$ME.$$" "$D/verdict/$ME"
+    echo "Recorded your verdict for round $round. The coordinator passes it on; wait for its next message." ;;
+  stage) cat "$D/stage" 2>/dev/null || echo "No workflow is running: work with the team as the brief says." ;;
   hook) # tool, event. Antigravity needs an answer in JSON every time, Claude Code only when there is something to say.
     if [ "$2" = agy ]; then
       id=$(sed -n 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\([0-9A-Za-z-]*\)".*/\1/p' | head -n 1)
@@ -83,10 +105,11 @@ case "$1" in
         fi ;;
       stop) if [ -f "$D/done.$ME" ] && onlynews; then state done
         elif m=$(take); then
-          rm -f "$D/done.$ME"; state working; v=block; [ "$2" = agy ] && v=continue
+          # In a workflow the coordinator decides when a job reopens; answering a question doesn't undo "done".
+          [ -f "$D/flow.json" ] || rm -f "$D/done.$ME"; state working; v=block; [ "$2" = agy ] && v=continue
           say="{\"decision\":\"$v\",\"reason\":$(printf '%s\n' "$m" | json)}"
         elif [ "$(cat "$D/state/$ME" 2>/dev/null)" != paused ]; then if [ -f "$D/done.$ME" ]; then state done; else state idle; fi; fi ;;
     esac
     if [ -n "$say" ]; then printf '%s\n' "$say"; elif [ "$2" = agy ]; then echo '{}'; fi ;;
-  *) echo "Usage: swarm say NAME|all \"message\" | inbox | wait [seconds] | done \"summary\" | who" >&2; exit 1 ;;
+  *) echo "Usage: swarm say NAME|all \"message\" | inbox | wait [seconds] | done \"summary\" | who | plan [--file F | \"text\"] | verdict ok|fix \"notes\" | stage" >&2; exit 1 ;;
 esac
