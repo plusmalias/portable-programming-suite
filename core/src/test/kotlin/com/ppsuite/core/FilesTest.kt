@@ -5,6 +5,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.*
+import java.io.File
 import java.nio.file.Files
 import java.util.zip.GZIPOutputStream
 import kotlin.test.*
@@ -63,8 +64,17 @@ class FilesTest {
         assertFailsWith<IOException> { Rootfs.unpack(gz(entry("a", '0', "x"), end = false), root) }
     }
 
+    @Test fun `unpacks what the Play version's packing script makes`() {
+        val d = tmp.newFolder("image"); val long = "usr/lib/" + "deep-folder-name/".repeat(12) + "a very long file name ü " + "x".repeat(110)
+        File(d, long).apply { parentFile.mkdirs(); writeText("long") }; File(d, "bin").mkdirs(); File(d, "bin/tool").apply { writeText("#!"); setExecutable(true) }
+        Files.createLink(File(d, "bin/same").toPath(), File(d, "bin/tool").toPath()); Files.createSymbolicLink(File(d, "bin/link").toPath(), java.nio.file.Paths.get("/bin/tool")); File(d, "empty").mkdir()
+        val out = tmp.root.resolve("image.bin"); assertEquals(0, ProcessBuilder("tar", "--format=pax", "-C", d.path, "-czf", out.path, ".").inheritIO().start().waitFor())
+        val root = tmp.root.toPath().resolve("unpacked"); out.inputStream().use { Rootfs.unpack(it, root) }
+        assertEquals("long", Files.readString(root.resolve(long))); assertTrue(Files.isExecutable(root.resolve("bin/tool")) && Files.isExecutable(root.resolve("bin/same"))); assertEquals("/bin/tool", Files.readSymbolicLink(root.resolve("bin/link")).toString()); assertTrue(Files.isDirectory(root.resolve("empty")))
+    }
+
     @Test fun `unpacks the real Alpine image`() {
-        val image = File("../app/src/main/assets/alpine-rootfs.bin")
+        val image = File("../app/src/full/assets/alpine-rootfs.bin")
         org.junit.Assume.assumeTrue(image.exists())
         val root = tmp.root.toPath().resolve("alpine")
         image.inputStream().use { Rootfs.unpack(it, root) }

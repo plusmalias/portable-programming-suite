@@ -48,6 +48,9 @@ private data class StorageSnapshot(
     val projectCount: Int,
 )
 
+/** The full texts, packed in the app because their terms ask for it. */
+private val LICENCES = listOf("GPL-2", "LGPL-3", "GPL-3", "Apache-2.0", "MIT-CodeMirror")
+
 private data class PendingRestore(
     val uri: Uri,
     val summary: Backup.Summary,
@@ -71,6 +74,7 @@ fun SettingsScreen(app: App, modifier: Modifier, privacy: () -> Unit, back: () -
     var backupResult by remember { mutableStateOf<String?>(null) }
     var backupError by remember { mutableStateOf<String?>(null) }
     var pendingRestore by remember { mutableStateOf<PendingRestore?>(null) }
+    var licence by remember { mutableStateOf<String?>(null) }
     var repairing by remember { mutableStateOf(false) }
     val toolUpdate by app.toolUpdate.collectAsStateWithLifecycle()
     var showLicences by remember { mutableStateOf(false) }
@@ -351,6 +355,7 @@ fun SettingsScreen(app: App, modifier: Modifier, privacy: () -> Unit, back: () -
                     Text(if (showLicences) "Hide open-source components" else "Show open-source components (${AppSettings.CREDITS.size})")
                 }
                 if (showLicences) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) { for (f in LICENCES) TextButton({ licence = f }) { Text(f.replace('-', ' ')) } }
                     for (credit in AppSettings.CREDITS) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                         Column(
@@ -380,6 +385,11 @@ fun SettingsScreen(app: App, modifier: Modifier, privacy: () -> Unit, back: () -
             },
             close = { editingGitUser = false },
         )
+    }
+
+    licence?.let { f ->
+        val text = remember(f) { runCatching { context.assets.open("licences/$f.txt").use { it.readBytes().decodeToString() } }.getOrDefault("") }
+        AlertDialog({ licence = null }, confirmButton = { TextButton({ licence = null }) { Text("Close") } }, title = { Text(f.replace('-', ' ')) }, text = { Text(text, Modifier.verticalScroll(rememberScrollState()), style = mono) })
     }
 
     if (repairing) Confirm(

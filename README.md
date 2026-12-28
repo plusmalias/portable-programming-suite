@@ -11,10 +11,10 @@ GitHub, and set several AI agents to work on one project together. No computer n
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?logo=kotlin&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-4285F4?logo=jetpackcompose&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-72%20green-2ea44f)
+![Tests](https://img.shields.io/badge/tests-110%20green-2ea44f)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-on%20device-D97757)
 ![Linux](https://img.shields.io/badge/Linux-Alpine%20via%20proot-0D597F?logo=alpinelinux&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.3.0-blue)
+![Version](https://img.shields.io/badge/version-0.5.0-blue)
 
 <img src="docs/screenshots/chat.png" width="30%" alt="Chat with Claude"/>
 <img src="docs/screenshots/approve.png" width="30%" alt="Approving a change"/>
@@ -37,6 +37,8 @@ GitHub, and set several AI agents to work on one project together. No computer n
   as a diff with **Allow** and **Deny**, questions show as buttons, and code blocks have **Copy**.
 - **Four ways to work.** *Ask first*, *Accept edits*, *Plan* and *Auto*. The mode only changes once Claude Code
   confirms it.
+- **Photos and files.** Attach screenshots, photos or any file to a message.
+- **Pick the model** in the chat, from the ones your account has.
 - **Speak instead of typing.** The microphone fills the message box using the phone's own speech recognition, so you
   can check the words before you send.
 - **Keeps going in the background.** A notification keeps Claude working while you switch apps, and old chats can be
@@ -47,16 +49,18 @@ GitHub, and set several AI agents to work on one project together. No computer n
 <img src="docs/screenshots/fix-it.png" align="right" width="27%" alt="Ask Claude to fix it"/>
 
 - **Code editor** with syntax colours, line numbers, undo and redo, find and replace, several open files, and a row
-  of coding keys above the keyboard. It warns you before overwriting a file Claude changed.
+  of coding keys above the keyboard. It saves by itself, keeps
+  unsaved typing even if Android closes the app, and warns you before overwriting a file Claude changed.
 - **Run** works out the command for your project (Node, Python, C and Make, Go, Rust, plain websites) and runs it in
   a real terminal you can type into. **Stop** ends everything it started.
 - **Ask Claude to fix it.** When a run fails, one tap sends the command and the end of its output to Claude.
 - **Preview** shows a website running on the phone, at phone or desktop width. Page errors appear above it, with a
   button to send them to Claude. Links to other sites open in your browser.
-- **Files** lets you create, rename and delete files and folders.
+- **Files** lets you create, rename, move, copy and delete files and folders, bring files in from the phone, save them
+  back to it, and look at pictures.
 - **Search** the whole project as you type. Tap a match to open the file at that line.
 - **Terminal** gives you a full Linux shell with Esc, Tab, Ctrl, Alt, Enter and arrow keys.
-- **Tools** adds C and C++, Go or Rust when you need them, and removes them again.
+- **Tools** adds C and C++, Go or Rust when you need them, and removes them again (full version only).
 
 <br clear="right"/>
 
@@ -74,8 +78,10 @@ GitHub, and set several AI agents to work on one project together. No computer n
 - **Theme:** match the phone, or always dark or light. The code editor and terminal follow it.
 - **Text size** for the code editor and the terminal, with a live preview. You can also pinch to zoom in a terminal.
 - **Default mode** for new chats: Ask first, Accept edits, Plan only or Auto. There is still no "skip every approval" option.
-- **Back up all** saves every project and its Git history in one ordinary zip file. **Restore** brings projects back
-  and never overwrites a project you already have.
+- **Back up all** saves every project with its Git history and chats, and your settings, in one ordinary zip file. **Restore**
+  brings them back and never overwrites a project you already have. Sign-ins are never in it.
+- **Update** gets the newest Claude Code and tools (full version), and **Repair Linux** puts in a clean system and keeps your
+  projects, chats and sign-ins.
 - **Storage** shows what is using space on the phone, plus the app and Claude Code versions and open-source licences.
 
 <br clear="right"/>
@@ -112,6 +118,12 @@ Describe the goal, choose 2 or 3 agents and give each one a job, then watch them
 - Agents can be **Claude** or **Google Antigravity**, each with its own model.
 - Every agent works in its **own copy** of the project, so they never overwrite each other. Each one has a live
   terminal, and they can message each other.
+- They **think together**: a map of the project to start from, notes that reach everyone, and one list of tasks where nobody
+  can take the same work, or the same file, twice. What a team learned is kept for the next one.
+- They work **behind a wall**. Agents get a separate copy of the project's history, and can't see your real project, your other
+  projects, your other chats or your GitHub and SSH sign-ins. It keeps agents to their job. It isn't a cage for hostile programs:
+  they share the Linux system, the network and Claude's own sign-in.
+- You get the exact set of changes you reviewed, and nothing added after that.
 - When they finish, PP Suite **combines** their work (Claude can help with clashes), runs the tests, and shows you one
   set of changes. Nothing reaches your project until you **Accept** it, and **Throw away** undoes the lot.
 - **Stop all** ends every agent at once. A swarm uses your plan's limits faster than a single chat.
@@ -143,23 +155,27 @@ first.
 ./gradle.sh :core:test
 
 # 2. Build the app
-./gradle.sh :app:assembleDebug
+./gradle.sh :app:assembleFullDebug
 
 # 3. Install on an attached phone, keeping its data
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/full/debug/app-full-debug.apk
 
 # The code editor is a CodeMirror 6 bundle; rebuild it after changing editor/
 cd editor && npm install && npm test && npm run build
 ```
+
+There are two versions, one for downloading directly and one for Google Play. [docs/RELEASE.md](docs/RELEASE.md) says how they
+differ and how to make each.
 
 ## Repository layout
 
 | Path | What's there |
 |---|---|
 | `core/` | Pure-Kotlin engine with JVM tests: Claude Code's stream-json protocol, chat state, Git, search, backup, templates, swarm |
+| `app/src/full`, `app/src/play` | What differs between the two versions |
 | `app/` | The Android app: Compose screens, the Linux installer, terminals, runner, voice, GitHub and swarm wiring |
 | `editor/` | The CodeMirror 6 editor bundle loaded by the app |
-| `native/` | Build scripts and checks for proot and talloc, and a small fix that lets Java run under Android |
+| `native/` | Build scripts and checks for proot and talloc, and the script that packs Linux for the Play version |
 
 ## Credits
 

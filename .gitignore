@@ -7,6 +7,10 @@ local.properties
 native/work/
 .cxx/
 app/src/main/jniLibs/
-app/src/main/assets/alpine-rootfs.bin
+app/src/full/assets/alpine-rootfs.bin
+app/src/play/assets/
+keystore.properties
+*.jks
+*.keystore
 
 node_modules/
