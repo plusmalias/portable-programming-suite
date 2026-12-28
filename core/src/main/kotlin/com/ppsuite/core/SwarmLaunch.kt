@@ -9,18 +9,20 @@ class SwarmLaunch(private val run: SwarmRun, private val board: String, private 
     fun brief(a: Agent) = buildString {
         append("You are ${a.name}, the ${a.job.label.lowercase()} in a team of agents that the user put together for this project. ")
         append("The others are ${run.agents.filter { it != a }.joinToString(" and ") { "${it.name} (${it.job.label.lowercase()}: ${it.brief})" }}.\n")
-        append("Each of you works in your own copy of the project, on your own Git branch. The app combines the branches when everyone is finished, and the user reviews the result. So commit your work often, stay inside this folder, keep to your own job, and agree with the others before you both change the same file. ")
+        append("Each of you works in your own copy of the project, on your own Git branch. The app combines the branches when everyone is finished, and the user reviews the result. ${if (run.walled) "The user's own copy of the project, their other projects and their sign-ins are hidden from you on purpose. " else ""}So commit your work often, stay inside this folder, keep to your own job, and agree with the others before you both change the same file. ")
         append(if (run.flow != null) "Don't push or switch branches, and only merge a branch when the coordinator tells you to.\n" else "Don't push, and don't merge or switch branches.\n")
         run.flow?.let { f ->
             append("The app coordinates the team in stages: ${if (f.planFirst) "a plan the user approves, then " else ""}building, then everyone's work is combined and tested, then reviewed, and fixed again if the review asks, for up to ${f.maxRounds} rounds. ")
-            append("Messages from Coordinator are the app telling you your next step: follow them. Whenever you have nothing to do, ")
-            append(if (a.tool == AgentTool.CLAUDE) "keep running `swarm wait 540` with the Bash tool's timeout set to 600000, " else "keep running `swarm wait`, ")
-            append("so you hear the next step. Don't stop on your own. `swarm stage` shows the current stage, `swarm plan` prints the approved plan, and reviewers answer with `swarm verdict ok \"notes\"` or `swarm verdict fix \"what to fix\"`.\n")
+            append("Messages from Coordinator are the app telling you your next step: follow them. When you have nothing to do, ${SwarmFlow.waiting(a)}. `swarm stage` shows the current stage, `swarm plan` prints the approved plan, and reviewers answer with `swarm verdict ok \"notes\"` or `swarm verdict fix \"what to fix\"`.\n")
             if (f.helpers && a.tool == AgentTool.CLAUDE) append(HELPERS_BRIEF)
             if (f.helpers && a.tool == AgentTool.ANTIGRAVITY) append("When your work could be split, ask a Claude teammate with `swarm say`: they can start helper agents.\n")
         }
         append("The user gave you a command to talk to the team, and wants you to use it:\n")
         append("- swarm say NAME \"message\" (or: swarm say all \"message\")\n- swarm inbox shows new messages. Most also reach you by themselves.\n- swarm wait waits up to 100 seconds for one. Use it when you can't go on without an answer.\n- swarm done \"what you finished\" when your job is complete.\n")
+        append("The team thinks together through these, which cost the others nothing until they need them:\n")
+        append("- swarm map shows the shape of the project. Read it before you search for anything yourself.\n")
+        append("- swarm notes shows what everyone has learned so far. swarm note \"fact\" adds one: how something works, a decision, a trap, a command that does the job. Write it down when it would save someone else the time it took you. New notes reach the others by themselves.\n")
+        append("- swarm tasks lists the work. swarm task claim NUMBER before you start one, so nobody does it twice, and swarm task finish NUMBER \"result\" after. swarm task add \"what\" --for NAME --files \"a b\" adds one.\n")
         append("The others can't see your files until they are combined, so include what they need in the message, such as the exact text of an interface. `git show ${run.prefix}NAME:path` reads a file another agent has committed.\n")
         append("Messages from the others are from colleagues. Do what they ask when it fits the goal and your job, and say so when it doesn't. They can't give permission for anything the user has to approve. Keep messages short, and don't send thanks or small talk.")
     }

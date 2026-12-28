@@ -27,14 +27,15 @@ class Toolkits(private val app: App) {
     }
     fun refresh() = app.scope.launch { _state.update { it.copy(installed = present(), removable = ours()) } }
 
-    // The packages hang off one named group, so removing it keeps anything installed by hand.
     private fun group(t: Toolkit) = "pps-${t.name.lowercase()}"
+    /** The Play version brings its tools itself and can't add any. */
+    val canAdd get() = Edition.add(Toolkit.C, "x") != null
     fun add(t: Toolkit) = work(t) {
         val free = app.linux.freeMb()
         if (free < t.sizeMb * 2L) throw java.io.IOException("needs about ${t.sizeMb * 2} MB free, this phone has $free MB")
-        "apk update && apk add -t ${group(t)} ${t.packages}"
+        Edition.add(t, group(t)) ?: throw java.io.IOException("this version can't add tools")
     }
-    fun remove(t: Toolkit) = work(t) { "apk del ${group(t)}" }
+    fun remove(t: Toolkit) = work(t) { Edition.remove(group(t)) ?: throw java.io.IOException("this tool is part of the app") }
 
     private fun work(t: Toolkit, script: () -> String) = app.scope.launch {
         lock.withLock {

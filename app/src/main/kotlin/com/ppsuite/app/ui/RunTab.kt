@@ -54,6 +54,7 @@ fun RunTab(app: App, project: String, modifier: Modifier, preview: () -> Unit, a
         if (choices?.isEmpty() == true && run == null) Text("PP Suite doesn't recognise this project yet. Type the command that runs it.", m, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (needs != null) Column(m) {
             if (kits.busy != null) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(kits.line, style = MaterialTheme.typography.bodySmall, maxLines = 1) }
+            else if (!app.toolkits.canAdd) Text("${needs.label} isn't part of this version of PP Suite.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             else Button({ app.toolkits.add(needs) }) { Text("Add ${needs.label} (about ${needs.sizeMb} MB)") }
             kits.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
@@ -80,15 +81,15 @@ fun ToolkitsScreen(app: App, modifier: Modifier, back: (() -> Unit)? = null) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (back == null) Text("Tools", style = MaterialTheme.typography.headlineMedium)
-            Text("JavaScript, Python and Git are always here. Add others when you need them.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (app.toolkits.canAdd) "JavaScript, Python and Git are always here. Add others when you need them." else "JavaScript, Python and Git are always here, and these come with PP Suite too. New versions arrive with updates of the app.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            for (t in com.ppsuite.core.Toolkit.entries) ListItem(
+            for (t in com.ppsuite.core.Toolkit.entries.filter { app.toolkits.canAdd || it in s.installed }) ListItem(
                 headlineContent = { Text(t.label) },
                 supportingContent = { Text(if (s.busy == t) s.line else "${t.detail}, about ${t.sizeMb} MB", maxLines = 2) },
                 trailingContent = {
                     when {
                         s.busy == t -> CircularProgressIndicator(Modifier.size(24.dp))
-                        t in s.removable -> OutlinedButton({ app.toolkits.remove(t) }, enabled = s.busy == null) { Text("Remove") }
+                        t in s.removable && app.toolkits.canAdd -> OutlinedButton({ app.toolkits.remove(t) }, enabled = s.busy == null) { Text("Remove") }
                         t in s.installed -> Text("Installed", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
                         else -> Button({ app.toolkits.add(t) }, enabled = s.busy == null) { Text("Add") }
                     }

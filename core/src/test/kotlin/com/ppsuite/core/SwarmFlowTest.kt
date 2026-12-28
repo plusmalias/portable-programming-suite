@@ -26,7 +26,7 @@ class SwarmFlowTest {
         val byName = says(s to actions).associate { it.to to it.text }
         assertTrue("You are the lead" in byName.getValue("Ada") && "swarm plan --file" in byName.getValue("Ada"))
         assertTrue("Ada is writing the plan" in byName.getValue("Ted"))
-        assertTrue("swarm wait 540" in byName.getValue("Ted") && "running `swarm wait` until" in byName.getValue("Rex"), "Antigravity has no long Bash timeout")
+        assertTrue("swarm wait 540" in byName.getValue("Ted") && "run `swarm wait` once" in byName.getValue("Rex"), "Antigravity has no long Bash timeout")
         // Nothing happens until a plan appears, and then the person is told.
         assertEquals(Stage.PLAN, f.tick(s, emptySet(), emptyMap(), null).first.stage)
         val ready = f.tick(s, emptySet(), emptyMap(), "1. Ada writes greet()\n")
@@ -178,7 +178,7 @@ class SwarmFlowTest {
         assertEquals(1, sh("Rex", "verdict", "maybe", "x").first); assertEquals(1, sh("Rex", "verdict", "fix").first)
         sh("Rex", "verdict", "ok"); assertEquals(Verdict(2, true, ""), b.verdicts()["Rex"])
         b.saveFlow(FlowState(Stage.BUILD))
-        assertTrue("keep running `swarm wait`" in sh("Ada", "done", "built it").second); assertEquals(setOf("Ada"), b.done())
+        assertTrue("Run `swarm wait` once" in sh("Ada", "done", "built it").second); assertEquals(setOf("Ada"), b.done())
         // A question after finishing doesn't undo "done" in a workflow.
         b.post("Ada", "quick question"); sh("Ada", "hook", "claude", "stop"); assertEquals(setOf("Ada"), b.done())
         b.reopen(listOf("Ada")); assertEquals(emptySet(), b.done())

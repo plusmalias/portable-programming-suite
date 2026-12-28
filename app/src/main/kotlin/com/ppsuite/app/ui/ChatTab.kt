@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -16,8 +17,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -42,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ppsuite.app.App
+import com.ppsuite.app.Attachments
 import com.ppsuite.app.Chat
 import com.ppsuite.app.SavedChat
 import com.ppsuite.app.Voice
@@ -65,7 +70,15 @@ private fun formatCost(usd: Double): String =
     if (usd < 0.01) String.format(Locale.US, "$%.3f", usd) else String.format(Locale.US, "$%.2f", usd)
 
 @Composable
-fun ChatTab(chat: Chat, signIn: () -> Unit, modifier: Modifier = Modifier) {
+fun ChatTab(app: App, chat: Chat, signIn: () -> Unit, modifier: Modifier = Modifier) {
+    val account by app.account.collectAsStateWithLifecycle()
+    val models by app.settings.models.collectAsStateWithLifecycle()
+    val model by chat.model.collectAsStateWithLifecycle()
+    // Kept with the app, so picking a photo and turning the phone doesn't lose it.
+    val attached = remember(chat.project) { chat.attached }
+    var attachError by remember { mutableStateOf<String?>(null) }
+    var attaching by remember { mutableStateOf(false) }
+    var report by remember { mutableStateOf<String?>(null) }
     val s by chat.state.collectAsStateWithLifecycle()
     var draft by rememberSaveable(chat.project) { mutableStateOf("") }
     val context = LocalContext.current
@@ -75,6 +88,15 @@ fun ChatTab(chat: Chat, signIn: () -> Unit, modifier: Modifier = Modifier) {
     DisposableEffect(voice) { onDispose { voice.cancel() } }
     // Never listen while the app is out of sight.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { voice.cancel() }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) scope.launch {
+            attaching = true; attachError = null
+            val room = (Attachments.MOST - attached.size).coerceAtLeast(0)
+            if (uris.size > room) attachError = "Up to ${Attachments.MOST} files can go with one message."
+            for (u in uris.take(room)) withContext(Dispatchers.IO) { runCatching { app.attachments.take(chat.project, u) } }.onSuccess { attached += it }.onFailure { attachError = it.message ?: "That file can't be read" }
+            attaching = false
+        }
+    }
     var expanded by remember { mutableStateOf(setOf<String>()) }
     var history by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
@@ -86,9 +108,12 @@ fun ChatTab(chat: Chat, signIn: () -> Unit, modifier: Modifier = Modifier) {
         if (!small) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 ModeMenu(s.mode, chat::setMode)
+                Spacer(Modifier.width(6.dp))
+                ModelMenu(models, model) { chat.setModel(it) }
                 val meta = buildList {
                     s.model?.takeIf { it.isNotBlank() }?.let { add(shortModel(it)) }
-                    s.costUsd?.takeIf { it > 0.0 }?.let { add(formatCost(it)) }
+                    // People on a plan don't pay this. It only tells them something wrong.
+                    s.costUsd?.takeIf { it > 0.0 && account?.plan == null }?.let { add(formatCost(it)) }
                 }.joinToString(" · ")
                 Text(meta, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -109,11 +134,19 @@ fun ChatTab(chat: Chat, signIn: () -> Unit, modifier: Modifier = Modifier) {
                             Surface(color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer, shape = RoundedCornerShape(16.dp)) {
                                 CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onPrimaryContainer) {
                                     // Shown exactly as typed: Markdown would turn __init__ bold and drop * and _.
-                                    SelectionContainer { Text(item.text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) }
+                                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                        if (item.pictures > 0) Text(if (item.pictures == 1) "1 photo" else "${item.pictures} photos", style = MaterialTheme.typography.labelMedium)
+                                        if (item.text.isNotBlank()) SelectionContainer { Text(item.text) }
+                                    }
                                 }
                             }
                         }
-                        is ChatItem.Assistant -> MarkdownView(item.text)
+                        is ChatItem.Assistant -> {
+                            val next = if (i == 0) null else s.items[s.items.size - i]
+                            // Once per answer, under its end.
+                            val end = !item.live && (next is ChatItem.User || next == null && !s.busy)
+                            Column { MarkdownView(item.text); if (end && canReport) TextButton({ report = item.text }, contentPadding = PaddingValues(0.dp), modifier = Modifier.height(32.dp)) { Text("Report", style = MaterialTheme.typography.labelMedium) } }
+                        }
                         is ChatItem.Tool -> ToolCard(chat, item, item.id in expanded) { expanded = if (item.id in expanded) expanded - item.id else expanded + item.id }
                         is ChatItem.Notice -> Column {
                             Text(item.text, color = if (item.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -145,8 +178,14 @@ fun ChatTab(chat: Chat, signIn: () -> Unit, modifier: Modifier = Modifier) {
         }
         if (ask != null) ApprovalPanel(chat, ask, s.pending.size, s.busy, small, (room * if (small) 0.35f else 0.48f).coerceAtMost(340.dp))
         voice.error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        attachError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        if (ask == null && (attached.isNotEmpty() || attaching)) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            for (a in attached.toList()) InputChip(true, { attached.remove(a) }, { Text(a.name, Modifier.widthIn(max = 160.dp), maxLines = 1, overflow = TextOverflow.Ellipsis) }, trailingIcon = { Icon(Icons.Default.Close, "Remove ${a.name}", Modifier.size(16.dp)) })
+            if (attaching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        }
         // Hide the composer while an approval or question is pending so inputs never compete.
         if (ask == null) Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
+            IconButton({ pick.launch(arrayOf("image/*", "*/*")) }, Modifier.size(52.dp), enabled = !attaching && attached.size < Attachments.MOST) { Icon(Icons.Default.AttachFile, "Add photos or files") }
             OutlinedTextField(draft, { voice.cancel(); draft = it }, Modifier.weight(1f), placeholder = { Text(if (voice.listening) "Listening" else "Message Claude") }, maxLines = 6, shape = RoundedCornerShape(20.dp),
                 trailingIcon = {
                     IconButton({
@@ -157,10 +196,26 @@ fun ChatTab(chat: Chat, signIn: () -> Unit, modifier: Modifier = Modifier) {
                 })
             Spacer(Modifier.width(8.dp))
             if (s.busy) FilledTonalIconButton({ chat.interrupt() }, Modifier.size(52.dp)) { Icon(Icons.Default.Stop, "Stop Claude") }
-            if (!s.busy || draft.isNotBlank()) FilledIconButton({ voice.cancel(); chat.send(draft.trim()); draft = "" }, Modifier.size(52.dp), enabled = draft.isNotBlank()) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
+            if (!s.busy || draft.isNotBlank() || attached.isNotEmpty()) FilledIconButton({ voice.cancel(); chat.send(draft.trim(), attached.toList()); draft = ""; attached.clear(); attachError = null }, Modifier.size(52.dp), enabled = !attaching && (draft.isNotBlank() || attached.isNotEmpty())) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
         }
     } }
     if (history) HistoryDialog(chat) { history = false }
+    report?.let { ReportDialog(it) { report = null } }
+}
+
+@Composable
+private fun ModelMenu(models: List<ModelChoice>, now: String, set: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        AssistChip({ open = true }, { Text((models.firstOrNull { it.value == now }?.label ?: now).substringBefore(" ("), maxLines = 1) })
+        DropdownMenu(open, { open = false }) {
+            for (m in models) DropdownMenuItem({ Column {
+                Text(m.label)
+                // The last part is the price for people who pay by use. Everyone else would misread it.
+                m.detail.substringBefore(" · $").takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            } }, { set(m.value); open = false })
+        }
+    }
 }
 
 @Composable

@@ -63,13 +63,20 @@ data class SwarmRun(val id: String, val project: String, val goal: String, /** T
 
 enum class AgentState(val label: String) { STARTING("Starting"), WORKING("Working"), NEEDS_YOU("Needs you"), IDLE("Waiting"), DONE("Finished"), PAUSED("Messages paused"), STOPPED("Stopped") }
 
+/** One piece of the work. [owner] is who took it, or who it is meant for while it is open. */
+data class SwarmTask(val id: Int, val state: State, val owner: String, val title: String, val files: List<String> = emptyList(), val result: String = "") {
+    enum class State(val word: String, val label: String) { OPEN("open", "To do"), TAKEN("taken", "In progress"), DONE("done", "Done") }
+}
+/** Something worth knowing that one agent wrote down for all of them. */
+data class SwarmNote(val from: String, val text: String)
+
 data class SwarmMessage(val id: Int, val from: String, val to: String, val time: Long, val text: String)
 
 /** The swarm's shared folder. Agents use it through the `swarm` script (app/src/main/assets/swarm), which explains the files. */
 class SwarmBoard(private val dir: File) {
     fun create(names: List<String>) {
         for (n in names) File(dir, "inbox/$n").mkdirs()
-        for (n in listOf("all", "state", "count", "verdict")) File(dir, n).mkdirs()
+        for (n in listOf("all", "state", "count", "verdict", "tasks")) File(dir, n).mkdirs()
         write(File(dir, "agents"), names.joinToString("") { "$it\n" })
     }
     private fun names() = File(dir, "agents").takeIf { it.isFile }?.readLines().orEmpty().filter { it.isNotBlank() }
@@ -87,9 +94,33 @@ class SwarmBoard(private val dir: File) {
 
     // ---- what a workflow reads and writes ----
     fun clearPlan() { File(dir, "plan.md").delete() }
-    /** Whether NAME has an unread message from the person or the coordinator: worth waking a stopped agent for. */
-    fun needsWaking(name: String) = File(dir, "inbox/$name").listFiles { f -> NUMBER.matches(f.name) }.orEmpty()
-        .any { f -> runCatching { f.useLines { it.firstOrNull() } }.getOrNull().let { it == YOU || it == SwarmFlow.COORDINATOR } }
+    /**
+     * Whether NAME has an unread message worth waking a stopped agent for: anything but news that someone finished. A colleague's
+     * message doesn't count once the agent has had its share, or two of them could keep each other going for ever.
+     */
+    fun needsWaking(name: String): Boolean {
+        val spent = (File(dir, "count/$name").takeIf { it.isFile }?.let { runCatching { it.readText().trim().toInt() }.getOrNull() } ?: 0) >= SHARE
+        return File(dir, "inbox/$name").listFiles { f -> NUMBER.matches(f.name) }.orEmpty().any { f ->
+            val l = runCatching { f.useLines { it.take(4).toList() } }.getOrNull().orEmpty()
+            when (l.firstOrNull()) { null -> false; YOU, SwarmFlow.COORDINATOR -> true; else -> !spent && l.getOrNull(3)?.startsWith(NEWS) != true }
+        }
+    }
+
+    // ---- what the team knows together ----
+    /** Oldest first. */
+    fun notes(): List<SwarmNote> = File(dir, "notes").takeIf { it.isFile }?.let { runCatching { it.readLines() }.getOrNull() }.orEmpty()
+        .mapNotNull { l -> l.split('\t', limit = 2).takeIf { it.size == 2 && it[1].isNotBlank() }?.let { SwarmNote(it[0], it[1]) } }
+    fun map(): String? = File(dir, "map.md").takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }?.takeIf { it.isNotBlank() }
+    /** Before the agents start: the shape of the project, and what earlier swarms learned about it. */
+    fun prepare(map: String, lessons: List<String>) {
+        write(File(dir, "map.md"), map)
+        write(File(dir, "notes"), lessons.joinToString("") { "$EARLIER\t${it.replace(Regex("\\s+"), " ").trim()}\n" })
+    }
+    fun tasks(): List<SwarmTask> = File(dir, "tasks").listFiles { f -> TASK.matches(f.name) }.orEmpty().sortedBy { it.name }.mapNotNull { f ->
+        val p = runCatching { f.readText().split("\n", limit = 5) }.getOrNull()?.takeIf { it.size >= 4 } ?: return@mapNotNull null
+        val st = SwarmTask.State.entries.firstOrNull { it.word == p[0] } ?: return@mapNotNull null
+        SwarmTask(f.name.toInt(), st, p[1], p[3], p[2].split(' ').filter { it.isNotBlank() }, p.getOrNull(4).orEmpty().trim())
+    }
     fun plan(): String? = File(dir, "plan.md").takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }?.takeIf { it.isNotBlank() }
     /** Agents that ran `swarm done` since their marks were last cleared. */
     fun done(): Set<String> = names().filter { File(dir, "done.$it").exists() }.toSet()
@@ -129,7 +160,14 @@ class SwarmBoard(private val dir: File) {
         while (true) try { Files.createDirectory(lock); break } catch (e: FileAlreadyExistsException) { if (++tries > 100) Files.deleteIfExists(lock); Thread.sleep(50) }
         try { return work() } finally { Files.deleteIfExists(lock) }
     }
-    companion object { const val YOU = "You"; private val NUMBER = Regex("\\d{6}") }
+    companion object { const val YOU = "You"; private val NUMBER = Regex("\\d{6}"); private val TASK = Regex("\\d{3}")
+        /** The same number as LIMIT in the script. */
+        const val SHARE = 30
+        private const val NEWS = "I have finished my job."
+        const val EARLIER = "Earlier swarm"
+        /** What to keep for the next swarm: the newest notes, without repeats. */
+        fun lessons(notes: List<SwarmNote>) = notes.map { it.text }.asReversed().distinct().take(40).asReversed()
+    }
 }
 
 /**

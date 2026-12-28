@@ -19,7 +19,20 @@ data class SavedChat(val id: String, val title: String, val time: Long)
 class Chats(private val app: App) {
     private val open = ConcurrentHashMap<String, Chat>()
     fun of(project: String): Chat = open.getOrPut(project) { Chat(app, project) }
-    suspend fun forget(project: String) { open.remove(project)?.stop() }
+    suspend fun stopAll() = open.values.forEach { it.stop() }
+
+    /** The project is being deleted. Its chats go too, so a new project with this name never shows them. */
+    suspend fun forget(project: String) {
+        open.remove(project)?.stop()
+        withContext(Dispatchers.IO) { files(project).forEach { it.delete() }; app.attachments.forget(project) }
+    }
+
+    /** Where Claude Code keeps the chats of a project. Projects with similar names can share this folder. */
+    fun folder(project: String) = File(app.linux.rootfs, "root/.claude/projects/${Transcript.folderName(Projects.guest(project))}")
+
+    /** The saved chats of one project, newest first. */
+    fun files(project: String): List<File> = folder(project).listFiles { f -> f.extension == "jsonl" }.orEmpty().sortedByDescending { it.lastModified() }
+        .filter { f -> runCatching { f.useLines { Transcript.belongs(it, Projects.guest(project)) } }.getOrDefault(false) }
 }
 
 /** The chat of one project. Claude Code only runs while it's needed; the conversation is resumed by its id. */
@@ -31,10 +44,15 @@ class Chat(private val app: App, val project: String) {
     private var session: ClaudeSession? = null
     private var process: Process? = null
     private var idle: Job? = null
-    private val folder = File(app.linux.rootfs, "root/.claude/projects/${Transcript.folderName(Projects.guest(project))}")
+    private val folder = app.chats.folder(project)
+    /** Picked for the next message and not sent yet. Main thread only. */
+    val attached = androidx.compose.runtime.mutableStateListOf<Attachment>()
+    /** What the person picked, as Claude Code calls it. */
+    private val _model = MutableStateFlow(app.settings.state.value.model)
+    val model: StateFlow<String> = _model
     private val ready = app.scope.launch { lock.withLock { saved().firstOrNull()?.let { load(it.id) } } }
 
-    fun saved(): List<SavedChat> = folder.listFiles { f -> f.extension == "jsonl" }.orEmpty().sortedByDescending { it.lastModified() }.take(50)
+    fun saved(): List<SavedChat> = app.chats.files(project).take(50)
         .mapNotNull { f -> runCatching { f.useLines { Transcript.title(it) } }.getOrNull()?.let { SavedChat(f.nameWithoutExtension, it, f.lastModified()) } }
 
     private fun load(id: String) {
@@ -47,18 +65,24 @@ class Chat(private val app: App, val project: String) {
     fun newChat() = app.scope.launch { ready.join(); lock.withLock { end(); _state.value = ChatState(mode = _state.value.mode) } }
     suspend fun stop() = lock.withLock { withContext(Dispatchers.IO) { end() } }
 
-    fun send(text: String) = app.scope.launch {
+    /** Photos go along with the message. Other files are already where Claude can read them, so it only needs to know where. */
+    fun send(text: String, with: List<Attachment> = emptyList()) = app.scope.launch {
+        val files = with.mapNotNull { it.path }
+        val full = if (files.isEmpty()) text else "$text\n\nAttached files:\n${files.joinToString("\n") { "- $it" }}".trim()
         ready.join()
         lock.withLock {
             idle?.cancel()
             KeepAliveService.hold(app, "chat:$project", "Claude is working in $project")
-            attempt { (session ?: start()).send(text) }
+            attempt { (session ?: start()).send(full, with.mapNotNull { it.picture }) }
         }
     }
 
     fun answer(requestId: String, allow: Boolean, input: JsonObject? = null) = app.scope.launch { attempt { session?.answer(requestId, allow, input = input) } }
     fun interrupt() = app.scope.launch { attempt { session?.interrupt() } }
     fun setMode(mode: PermissionMode) = app.scope.launch { lock.withLock { session?.let { attempt { it.setMode(mode) } } ?: _state.update { it.copy(mode = mode) } } }
+
+    /** Also what new chats use from now on. */
+    fun setModel(m: String) = app.scope.launch { _model.value = m; app.settings.update { it.copy(model = m) }; lock.withLock { session?.let { attempt { it.setModel(m) } } } }
 
     private inline fun attempt(block: () -> Unit) = try { block() } catch (e: java.io.IOException) {
         Log.e("PPSuite", "Chat process", e)
@@ -68,7 +92,7 @@ class Chat(private val app: App, val project: String) {
 
     private fun start(): ClaudeSession {
         val before = _state.value
-        val p = app.linux.process(Protocol.launchArgs(before.sessionId, before.mode), Projects.guest(project)).start()
+        val p = app.linux.process(Protocol.launchArgs(before.sessionId, before.mode, _model.value, app.attachments.folder(project).also { app.linux.hostFile(it).mkdirs() }), Projects.guest(project)).start()
         val s = ClaudeSession(p.inputStream, p.outputStream, before, ::onEvent)
         process = p; session = s
         val errors = ArrayDeque<String>()
@@ -103,6 +127,7 @@ class Chat(private val app: App, val project: String) {
 
     private fun onEvent(e: Event) {
         when (e) {
+            is Event.Models -> app.settings.sawModels(e.list)
             is Event.ToolUse -> remember(e.id, e.name, e.input)
             is Event.PermissionRequest -> { remember(e.toolUseId ?: e.requestId, e.tool, e.input); notify("Claude needs your OK in $project", toolTitle(e.tool, e.input)) }
             is Event.TurnDone -> {

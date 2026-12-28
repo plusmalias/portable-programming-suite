@@ -1,6 +1,6 @@
 #!/bin/sh
 # How the agents of a swarm talk to each other. It only reads and writes small files in the run's folder.
-# PPS_SWARM is that folder and PPS_AGENT is the agent running this. The app writes the same files (SwarmStore.kt).
+# PPS_SWARM is that folder and PPS_AGENT is the agent running this. The app writes the same files (SwarmBoard in Swarm.kt).
 #   agents             one name per line
 #   all/000001         every message: sender, receiver, time, then the text
 #   inbox/NAME/000001  messages NAME hasn't read yet
@@ -8,6 +8,10 @@
 #   session/NAME       Antigravity's conversation, so it can be opened again
 #   count/NAME         messages delivered since the person last looked
 #   plan.md            a workflow's plan, saved by the lead with `swarm plan`
+#   map.md             the shape of the project, written by the app and improved with `swarm map`
+#   notes              what the team has learned: who, a tab, the note. One per line, never removed
+#   seen/NAME          how many of those lines NAME has been shown
+#   tasks/001          one piece of work: open, taken or done; whose; the files it owns; its title; then the result
 #   verdict/NAME       a reviewer's answer: round, ok or fix, notes
 #   round, stage       written by the app: the review round, and what the current stage is
 D=$PPS_SWARM; ME=$PPS_AGENT; LIMIT=30
@@ -57,6 +61,23 @@ onlynews() {
   mkdir -p "$D/read/$ME"; for f in "$D/inbox/$ME"/*; do [ -f "$f" ] && mv "$f" "$D/read/$ME/"; done; return 0
 }
 
+# Prints what the others have noted since this agent last looked. It costs nobody a message, so it doesn't use up a share.
+fresh() {
+  [ -f "$D/notes" ] || return 1
+  all=$(wc -l < "$D/notes"); old=$(cat "$D/seen/$ME" 2>/dev/null); old=${old:-0}
+  [ "$all" -gt "$old" ] || return 1
+  mkdir -p "$D/seen"; echo $((all)) > "$D/seen/$ME"
+  new=$(tail -n +$((old+1)) "$D/notes" | awk -F '\t' -v me="$ME" '$1 != me { n = index($0, "\t"); print "- " $1 ": " substr($0, n + 1) }')
+  [ -n "$new" ] || return 1
+  printf 'New in the notes the team shares:\n%s\n' "$new"
+}
+oneline() { printf '%s' "$*" | tr '\n\t\r' '   ' | cut -c 1-"$W"; }
+W=500
+# The file of a task number, however it is written: 3, 03 or 003.
+taskfile() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; n=$(printf '%s' "$1" | sed 's/^0*//'); [ -n "$n" ] && [ ${#n} -le 3 ] && T=$D/tasks/$(printf '%03d' "$n") && [ -f "$T" ]; }
+puttask() { { printf '%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "$4"; printf '%s\n' "$5"; } > "$D/tasks/.tmp.$$" && mv "$D/tasks/.tmp.$$" "$T"; }
+nth() { sed -n "$1p" "$T"; }
+
 json() { awk 'BEGIN{ORS="";print "\""} {if(NR>1)print "\\n"; gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); gsub(/[\001-\037\177]/," "); print} END{print "\""}'; }
 
 case "$1" in
@@ -75,7 +96,7 @@ case "$1" in
     done ;;
   done) shift; [ $# -ge 1 ] || { echo "Usage: swarm done \"what you finished\"" >&2; exit 1; }
     send all "I have finished my job. $*"; : > "$D/done.$ME"; state done
-    if [ -f "$D/flow.json" ]; then echo "Recorded. Now keep running \`swarm wait\` until the coordinator sends your next step."; else echo "Recorded. Stop now unless a message asks for more."; fi ;;
+    if [ -f "$D/flow.json" ]; then echo "Recorded. Run \`swarm wait\` once in case your next step comes quickly. Otherwise just stop: the app wakes you."; else echo "Recorded. Stop now unless a message asks for more."; fi ;;
   who) cat "$D/agents" ;;
   plan) shift
     if [ $# -eq 0 ]; then cat "$D/plan.md" 2>/dev/null || echo "There is no plan yet."; exit 0; fi
@@ -90,6 +111,41 @@ case "$1" in
     mkdir -p "$D/verdict"; round=$(cat "$D/round" 2>/dev/null); round=${round:-1}
     { printf '%s\n%s\n' "$round" "$w"; printf '%s\n' "$*"; } > "$D/verdict/.$ME.$$" && mv "$D/verdict/.$ME.$$" "$D/verdict/$ME"
     echo "Recorded your verdict for round $round. The coordinator passes it on; wait for its next message." ;;
+  note) shift; [ $# -ge 1 ] || { echo "Usage: swarm note \"something every agent should know\"" >&2; exit 1; }
+    t=$(oneline "$*"); lock; touch "$D/notes"
+    cut -f 2- "$D/notes" | grep -Fxq -- "$t" && { echo "The team already knows that."; exit 0; }
+    [ "$(wc -l < "$D/notes")" -lt 200 ] || { echo "swarm: the notes are full" >&2; exit 1; }
+    printf '%s\t%s\n' "$ME" "$t" >> "$D/notes"; unlock; echo "Noted. The others see it with their next step." ;;
+  notes) if [ -s "$D/notes" ]; then awk '{ n = index($0, "\t"); print "- " substr($0, 1, n - 1) ": " substr($0, n + 1) }' "$D/notes"; mkdir -p "$D/seen"; echo $(($(wc -l < "$D/notes"))) > "$D/seen/$ME"; else echo "Nothing noted yet."; fi ;;
+  map) shift
+    if [ $# -eq 0 ]; then cat "$D/map.md" 2>/dev/null || echo "There is no map yet."; exit 0; fi
+    [ "$1" = --file ] && [ -s "$2" ] || { echo "Usage: swarm map [--file FILE]" >&2; exit 1; }
+    cp "$2" "$D/map.tmp.$$" && mv "$D/map.tmp.$$" "$D/map.md"; echo "Map saved." ;;
+  tasks) any=; for T in "$D/tasks"/[0-9]*; do [ -f "$T" ] || continue; any=1; o=$(nth 2); f=$(nth 3)
+      printf '%s. [%s%s] %s%s\n' "$(printf '%s' "${T##*/}" | sed 's/^0*//')" "$(nth 1)" "${o:+, $o}" "$(nth 4)" "${f:+ (files: $f)}"; done
+    [ -n "$any" ] || echo "No tasks yet." ;;
+  task) what=$2; case "$what" in
+      add) shift 2; for_=; files=; title=
+        while [ $# -gt 0 ]; do case "$1" in --for|--files) [ $# -ge 2 ] || { echo "swarm: $1 needs a value" >&2; exit 1; } ;; esac; case "$1" in --for) for_=$2; shift 2 ;; --files) files=$(oneline "$2"); shift 2 ;; *) title="$title${title:+ }$1"; shift ;; esac; done
+        [ -n "$title" ] || { echo "Usage: swarm task add \"what to do\" [--for NAME] [--files \"a.kt b.kt\"]" >&2; exit 1; }
+        [ -z "$for_" ] || known "$for_" || { echo "swarm: nobody is called $for_" >&2; exit 1; }
+        lock; mkdir -p "$D/tasks"; last=$(ls "$D/tasks" | tail -n 1 | sed 's/^0*//'); n=$(( ${last:-0} + 1 )); [ $n -le 200 ] || { echo "swarm: too many tasks" >&2; exit 1; }
+        T=$D/tasks/$(printf '%03d' $n); puttask open "$for_" "$files" "$(oneline "$title")" ""; unlock; echo "Added task $n." ;;
+      claim|finish|drop) taskfile "$3" || { echo "swarm: there is no task $3. See \`swarm tasks\`." >&2; exit 1; }
+        lock; st=$(nth 1); o=$(nth 2); f=$(nth 3); ti=$(nth 4)
+        case "$what" in
+          claim) [ "$st" = open ] || { echo "swarm: task $3 is already $st${o:+ by $o}. Pick another." >&2; exit 1; }
+            [ -z "$o" ] || [ "$o" = "$ME" ] || { echo "swarm: task $3 is meant for $o. Pick another, or ask them." >&2; exit 1; }
+            mine=$T; for T in "$D/tasks"/[0-9]*; do [ "$(nth 1)" = taken ] && [ "$(nth 2)" != "$ME" ] || continue
+              for x in $(nth 3); do case " $f " in *" $x "*) echo "swarm: $(nth 2) is working in $x right now (task $(printf '%s' "${T##*/}" | sed 's/^0*//')). Pick another task, or agree with them first." >&2; exit 1 ;; esac; done; done
+            T=$mine; puttask taken "$ME" "$f" "$ti" ""; echo "Task $3 is yours: $ti" ;;
+          finish) [ "$st" = taken ] && [ "$o" = "$ME" ] || { echo "swarm: task $3 isn't yours. Claim it first." >&2; exit 1; }
+            shift 3; puttask done "$ME" "$f" "$ti" "$(oneline "$*")"; echo "Finished. \`swarm tasks\` shows what is left." ;;
+          drop) [ "$st" = taken ] && [ "$o" = "$ME" ] || { echo "swarm: task $3 isn't yours." >&2; exit 1; }
+            puttask open "" "$f" "$ti" ""; echo "Task $3 is free again." ;;
+        esac; unlock ;;
+      *) echo "Usage: swarm task add|claim|finish|drop ..." >&2; exit 1 ;;
+    esac ;;
   stage) cat "$D/stage" 2>/dev/null || echo "No workflow is running: work with the team as the brief says." ;;
   hook) # tool, event. Antigravity needs an answer in JSON every time, Claude Code only when there is something to say.
     if [ "$2" = agy ]; then
@@ -100,7 +156,10 @@ case "$1" in
     case "$3" in
       needs|working|idle|tool) state "$3" ;;
       deliver) state working
-        if m=$(take); then m=$(printf '%s\n' "$m" | json)
+        m=$(take); n=$(fresh) && m="$m${m:+
+
+}$n"
+        if [ -n "$m" ]; then m=$(printf '%s\n' "$m" | json)
           if [ "$2" = agy ]; then say="{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":$m}}]}"; else say="{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":$m}}"; fi
         fi ;;
       stop) if [ -f "$D/done.$ME" ] && onlynews; then state done
@@ -111,5 +170,5 @@ case "$1" in
         elif [ "$(cat "$D/state/$ME" 2>/dev/null)" != paused ]; then if [ -f "$D/done.$ME" ]; then state done; else state idle; fi; fi ;;
     esac
     if [ -n "$say" ]; then printf '%s\n' "$say"; elif [ "$2" = agy ]; then echo '{}'; fi ;;
-  *) echo "Usage: swarm say NAME|all \"message\" | inbox | wait [seconds] | done \"summary\" | who | plan [--file F | \"text\"] | verdict ok|fix \"notes\" | stage" >&2; exit 1 ;;
+  *) echo "Usage: swarm say NAME|all \"message\" | inbox | wait [seconds] | done \"summary\" | who | plan [--file F | \"text\"] | verdict ok|fix \"notes\" | stage | note \"fact\" | notes | map | tasks | task add|claim|finish|drop" >&2; exit 1 ;;
 esac

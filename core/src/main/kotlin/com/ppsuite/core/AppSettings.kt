@@ -28,6 +28,10 @@ data class AppSettings(
     val editorFontSp: Int = DEFAULT_EDITOR_SP,
     val terminalFontSp: Int = DEFAULT_TERMINAL_SP,
     val defaultMode: PermissionMode = PermissionMode.ASK,
+    /** Writes typing to the file by itself a moment after the last key. */
+    val autosave: Boolean = true,
+    /** The model new chats use, as Claude Code calls it. */
+    val model: String = "default",
 ) {
     fun clamped(): AppSettings = copy(
         editorFontSp = editorFontSp.coerceIn(EDITOR_FONT_RANGE),
@@ -41,6 +45,8 @@ data class AppSettings(
             put("editorFontSp", c.editorFontSp)
             put("terminalFontSp", c.terminalFontSp)
             put("defaultMode", c.defaultMode.name)
+            put("autosave", c.autosave)
+            put("model", c.model)
         }.toString()
     }
 
@@ -60,8 +66,16 @@ data class AppSettings(
             val mode = PermissionMode.entries.firstOrNull { it.name.equals(modeName?.trim(), ignoreCase = true) }
                 ?: PermissionMode.of(modeName)
                 ?: PermissionMode.ASK
-            return AppSettings(theme, editor, terminal, mode).clamped()
+            return AppSettings(theme, editor, terminal, mode, o.bool("autosave") ?: true, o.str("model")?.takeIf { MODEL.matches(it) } ?: "default").clamped()
         }
+
+        private val MODEL = Regex("[A-Za-z0-9][A-Za-z0-9._\\[\\]-]{0,80}")
+
+        /**
+         * Settings from a backup. A backup is a file that could have come from anyone, so it never turns off asking:
+         * the approval mode stays as it is on this phone.
+         */
+        fun restored(raw: String?, now: AppSettings): AppSettings = if (raw == null) now else decode(raw).copy(defaultMode = now.defaultMode)
 
         /** Human-readable decimal byte size matching Android storage figures. */
         fun formatBytes(bytes: Long): String {

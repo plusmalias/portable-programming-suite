@@ -78,16 +78,13 @@ fun EditorPane(
         val v = view ?: return
         if (!ready || open.current !== f) return
         val raw = suspendCancellableCoroutine<String?> { c -> v.evaluateJavascript("PP.text()") { if (c.isActive) c.resume(it) } }
-        decode(raw)?.let { f.text = it }
+        decode(raw)?.let { open.typed(f, it) }
     }
     fun save(f: OpenFile, force: Boolean = false, then: () -> Unit = {}) = scope.launch {
         if (open.current === f) sync(f)
-        val disk = File(root, f.path)
+        val r = open.save(f, force)
         // Claude may have changed the file since it was opened.
-        val now = withContext(Dispatchers.IO) { Projects.readText(disk) }
-        if (!force && now != f.saved) { conflict = f to then; return@launch }
-        val body = f.toSave
-        runCatching { withContext(Dispatchers.IO) { disk.writeText(body) } }.onSuccess { f.wasSaved(body); error = null; then() }.onFailure { error = "Could not save: ${it.message}" }
+        if (r == OpenFiles.Saved.CHANGED) conflict = f to then else if (r.problem != null) error = "Could not save: ${r.problem}" else { error = null; then() }
     }
     fun forget(f: OpenFile) { view?.evaluateJavascript("PP.close(${js(f.path)})", null); open.close(f) }
 
@@ -154,7 +151,7 @@ fun EditorPane(
                 settings.javaScriptEnabled = true
                 settings.blockNetworkLoads = true; settings.allowFileAccess = false; settings.allowContentAccess = false
                 setBackgroundColor(0)
-                addJavascriptInterface(Bridge { path, text -> open.find(path)?.text = text }, "Host")
+                addJavascriptInterface(Bridge { path, text -> open.find(path)?.let { open.typed(it, text) } }, "Host")
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(v: WebView, url: String) { ready = true }
                     override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = true
@@ -164,7 +161,7 @@ fun EditorPane(
         }, Modifier.weight(1f).fillMaxWidth(), onRelease = { v ->
             // Keep the last keystrokes, then let the page go.
             val f = open.current
-            v.evaluateJavascript("PP.text()") { raw -> if (f != null && open.current === f) decode(raw)?.let { f.text = it }; v.destroy() }
+            v.evaluateJavascript("PP.text()") { raw -> if (f != null && open.current === f) decode(raw)?.let { open.typed(f, it) }; v.destroy() }
         })
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Surface(color = MaterialTheme.colorScheme.surfaceContainer) {

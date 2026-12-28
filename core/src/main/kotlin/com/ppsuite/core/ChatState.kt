@@ -7,7 +7,8 @@ enum class Decision { WAITING, ALLOWED, DENIED, EXPIRED }
 data class Approval(val requestId: String, val input: JsonObject, val description: String?, val decision: Decision)
 
 sealed interface ChatItem {
-    data class User(val text: String) : ChatItem
+    /** [pictures] is how many photos went with it. */
+    data class User(val text: String, val pictures: Int = 0) : ChatItem
     /** [live] while text is still arriving. */
     data class Assistant(val text: String, val live: Boolean) : ChatItem
     data class Tool(
@@ -33,7 +34,7 @@ data class ChatState(
     val pending: List<ChatItem.Tool>
         get() = items.filterIsInstance<ChatItem.Tool>().filter { it.approval?.decision == Decision.WAITING }
 
-    fun sent(text: String) = copy(items = items + ChatItem.User(text), busy = true, stopAsked = false)
+    fun sent(text: String, pictures: Int = 0) = copy(items = items + ChatItem.User(text, pictures), busy = true, stopAsked = false)
 
     fun decided(requestId: String, decision: Decision) = mapApproval({ it.requestId == requestId }, decision)
 
@@ -91,7 +92,8 @@ data class ChatState(
         }
         is Event.ControlResult -> if (e.error == null) copy(mode = PermissionMode.of(e.mode) ?: mode) else copy(items = items + ChatItem.Notice(e.error, true))
         is Event.UnsupportedRequest -> this
-        is Event.Unknown -> copy(items = items + ChatItem.Notice("Unrecognised message: ${e.type}", false))
+        // Claude Code adds kinds of messages all the time, and none of them is a problem for the person.
+        is Event.Unknown, is Event.Models -> this
         Event.Ignored -> this
     }
 }

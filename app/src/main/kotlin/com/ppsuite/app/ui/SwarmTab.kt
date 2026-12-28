@@ -81,7 +81,7 @@ private fun Setup(app: App, s: Swarm, modifier: Modifier, git: () -> Unit, antig
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Choice("Job", a.job, AgentJob.entries, { it.label }) { j -> change(i, a.copy(job = j, name = if (a.name == a.job.label && j != AgentJob.OTHER && s.team.none { it.name == j.label }) j.label else a.name)) }
-                            Choice("Agent", a.tool, AgentTool.entries, { it.label }) { t -> change(i, a.copy(tool = t, model = null)) }
+                            if (Edition.antigravity != null) Choice("Agent", a.tool, AgentTool.entries, { it.label }) { t -> change(i, a.copy(tool = t, model = null)) }
                             Choice("Model", a.model, listOf(null) + if (a.tool == AgentTool.CLAUDE) listOf("opus", "sonnet", "haiku") else models.keys.toList(), { it?.let { id -> models[id] ?: id.replaceFirstChar(Char::uppercase) } ?: "Your usual one" }) { m -> change(i, a.copy(model = m)) }
                             Choice("Approvals", a.mode, PermissionMode.entries, { it.label }) { m -> change(i, a.copy(mode = m)) }
                         }
@@ -143,16 +143,19 @@ private fun Panes(app: App, s: Swarm, modifier: Modifier) {
     var chosen by rememberSaveable(run.id) { mutableStateOf(run.agents[0].name) }
     var big by rememberSaveable(run.id) { mutableStateOf(false) }
     var talking by rememberSaveable { mutableStateOf(false) }
+    var team by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var ask by remember { mutableStateOf<String?>(null) }
     val keys = remember(run.id) { run.agents.associate { it.name to Keys() } }
     val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     BackHandler(big) { big = false }
     if (talking) { Messages(s, run, modifier) { talking = false }; return }
+    if (team) { Team(s, modifier) { team = false }; return }
     BoxWithConstraints(modifier) { val wide = maxWidth > maxHeight && !keyboard; Column(Modifier.fillMaxSize()) {
         if (!keyboard) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton({ talking = true }) { Text(if (s.messages.isEmpty()) "Messages" else "Messages (${s.messages.size})") }
+                TextButton({ team = true }) { Text(if (s.tasks.isEmpty()) "Tasks" else "Tasks (${s.tasks.count { it.state == SwarmTask.State.DONE }} of ${s.tasks.size})") }
                 if (run.flow == null) TextButton({ s.combine() }, enabled = s.canCombine) { Text("Combine") }
                 Spacer(Modifier.weight(1f))
                 if (s.anyRunning) TextButton({ s.stopAll() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Stop all") } else TextButton({ s.reopenAll() }) { Text("Continue") }
@@ -270,6 +273,29 @@ private fun Pane(app: App, s: Swarm, v: AgentView, colour: Color, keys: Keys, ch
     }
 }
 
+/** What the team knows together: the work and who has it, and what they learned. */
+@Composable
+private fun Team(s: Swarm, modifier: Modifier, back: () -> Unit) {
+    BackHandler { back() }
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) { TextButton(back) { Text("Back to agents") } }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { Text("Tasks", style = MaterialTheme.typography.titleMedium) }
+            if (s.tasks.isEmpty()) item { Text("The agents list their work here once they have a plan.", color = quiet) }
+            items(s.tasks, key = { "t${it.id}" }) { t -> Column {
+                Text(t.title, style = MaterialTheme.typography.bodyLarge)
+                Text(t.state.label + when { t.owner.isEmpty() -> ""; t.state == SwarmTask.State.OPEN -> ", for ${t.owner}"; else -> ", ${t.owner}" }, style = MaterialTheme.typography.bodySmall, color = if (t.state == SwarmTask.State.TAKEN) MaterialTheme.colorScheme.primary else quiet)
+                if (t.result.isNotEmpty()) Text(t.result, style = MaterialTheme.typography.bodySmall)
+            } }
+            item { Text("What they learned", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium) }
+            if (s.notes.isEmpty()) item { Text("Notes the agents share. When you accept their work, the next swarm in this project starts with them.", color = quiet) }
+            items(s.notes.asReversed()) { n -> Column { Text(n.from, style = MaterialTheme.typography.titleSmall); Text(n.text) } }
+        }
+    }
+}
+
 @Composable
 private fun Messages(s: Swarm, run: SwarmRun, modifier: Modifier, back: () -> Unit) {
     val colours = agentColors()
@@ -349,7 +375,7 @@ fun AntigravityScreen(app: App, modifier: Modifier, back: () -> Unit) {
     Column(modifier) {
         ScreenHeader("Antigravity", back = { app.terminals.close("antigravity"); if (running) running = false else back() })
         if (running) {
-            TerminalScreen(app, "antigravity", "/root", Modifier.weight(1f).fillMaxWidth(), Antigravity.SETUP, onEnded = { running = false })
+            TerminalScreen(app, "antigravity", "/root", Modifier.weight(1f).fillMaxWidth(), Edition.antigravity!!, onEnded = { running = false })
         } else {
             Column(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),

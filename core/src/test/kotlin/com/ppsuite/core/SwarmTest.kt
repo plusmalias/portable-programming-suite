@@ -13,7 +13,7 @@ class SwarmTest {
     private val b by lazy { SwarmBoard(board).apply { create(listOf("Ada", "Bob", "Cy")) } }
     private fun exec(dir: File, cmd: List<String>, env: Map<String, String> = emptyMap(), input: String = ""): Output {
         val p = ProcessBuilder(cmd).directory(dir).apply { environment().apply { put("HOME", tmp.root.path); put("GIT_CONFIG_NOSYSTEM", "1"); putAll(env) } }.start()
-        p.outputStream.use { it.write(input.toByteArray()) }
+        runCatching { p.outputStream.use { it.write(input.toByteArray()) } } // It may have finished already.
         var err = ""; val t = kotlin.concurrent.thread { err = p.errorStream.bufferedReader().readText() }
         val out = p.inputStream.bufferedReader().readText(); t.join(); return Output(p.waitFor(), out, err.trim())
     }

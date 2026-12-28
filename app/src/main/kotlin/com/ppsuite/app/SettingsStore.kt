@@ -15,6 +15,10 @@ class SettingsStore(context: Context) {
     /** What a backup or restore is doing, or null. Lives with the app so leaving Settings can't start a second one. */
     val backupBusy = MutableStateFlow<String?>(null)
 
+    /** The models this account has, as Claude Code last said. */
+    val models = MutableStateFlow(com.ppsuite.core.ModelChoice.decode(prefs.getString(MODELS, null)))
+    fun sawModels(l: List<com.ppsuite.core.ModelChoice>) { if (l != models.value) { models.value = l; prefs.edit().putString(MODELS, com.ppsuite.core.ModelChoice.encode(l)).apply() } }
+
     @Synchronized
     fun update(transform: (AppSettings) -> AppSettings) {
         val next = _state.updateAndGet { transform(it).clamped() }
@@ -24,5 +28,6 @@ class SettingsStore(context: Context) {
     private companion object {
         const val PREFS = "settings"
         const val KEY = "app_settings"
+        const val MODELS = "models"
     }
 }

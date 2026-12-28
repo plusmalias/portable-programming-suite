@@ -41,9 +41,9 @@ class ClaudeSession(
         _state.update { it.on(e) }
     }
 
-    fun send(text: String) {
-        _state.update { it.sent(text) }
-        write(Protocol.userMessage(text))
+    fun send(text: String, pictures: List<Picture> = emptyList()) {
+        _state.update { it.sent(text, pictures.size) }
+        write(Protocol.userMessage(text, pictures))
     }
 
     /** Returns false if the question was already answered, withdrawn or expired. */
@@ -66,6 +66,8 @@ class ClaudeSession(
 
     /** The mode shown only changes once Claude Code confirms it, so it can't claim to ask first when it doesn't. */
     fun setMode(mode: PermissionMode) = write(Protocol.setMode(nextId(), mode))
+
+    fun setModel(model: String?) = write(Protocol.setModel(nextId(), model))
 
     /** Ends the chat process by closing its input. */
     fun close() { synchronized(writer) { runCatching { writer.close() } } }

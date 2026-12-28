@@ -30,11 +30,19 @@ class Swarm(private val app: App, val project: String) {
     private val board = SwarmBoard(File(host, "board"))
     private val prefs = app.getSharedPreferences("swarm", Context.MODE_PRIVATE)
     private val prefix = "swarm:$project:"
+    /** Outside the Linux folder, as the wall needs. */
+    private val walls = File(app.filesDir, "walls/$project")
+    private val wall = SwarmWall(host, guest, app.linux.rootfs, walls)
+    private val lessons = File(app.filesDir, "lessons/$project")
+    private fun binds(r: SwarmRun) = if (r.walled) wall.binds() else emptyMap()
 
     var run by mutableStateOf<SwarmRun?>(null); private set
     var loaded by mutableStateOf(false); private set
     var agents by mutableStateOf<List<AgentView>>(emptyList()); private set
     var messages by mutableStateOf<List<SwarmMessage>>(emptyList()); private set
+    /** What the team knows together. */
+    var tasks by mutableStateOf<List<SwarmTask>>(emptyList()); private set
+    var notes by mutableStateOf<List<SwarmNote>>(emptyList()); private set
     /** What is running now, such as combining. */
     var busy by mutableStateOf<String?>(null); private set
     var error by mutableStateOf<String?>(null)
@@ -76,7 +84,7 @@ class Swarm(private val app: App, val project: String) {
 
     // The form, kept here so switching tabs never loses it.
     var goal by mutableStateOf("")
-    var team by mutableStateOf(prefs.getString("team2", null)?.let { SwarmRun.parse(it)?.agents } ?: listOf(member(AgentJob.BUILDER), member(AgentJob.TESTER)))
+    var team by mutableStateOf(prefs.getString("team2", null)?.let { SwarmRun.parse(it)?.agents?.map { a -> if (Edition.antigravity == null && a.tool == AgentTool.ANTIGRAVITY) a.copy(tool = AgentTool.CLAUDE, model = null) else a } } ?: listOf(member(AgentJob.BUILDER), member(AgentJob.TESTER)))
     var flowSettings by mutableStateOf(prefs.getString("flow", null)?.let { runCatching { FlowSettings.parse(Protocol.json.parseToJsonElement(it) as kotlinx.serialization.json.JsonObject) }.getOrNull() } ?: FlowSettings())
     private fun member(j: AgentJob) = Agent(j.label, j, "", AgentTool.CLAUDE, null, PermissionMode.AUTO, "")
     fun addAgent() {
@@ -85,7 +93,10 @@ class Swarm(private val app: App, val project: String) {
     }
     val freeMemoryMb: Long get() = android.app.ActivityManager.MemoryInfo().also { app.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(it) }.availMem / 1_000_000
 
-    private fun git(r: SwarmRun) = SwarmGit(r, Projects.guest(project), "$guest/copies") { folder -> Repo { app.linux.capture(it, folder, if (folder.startsWith("$guest/copies/")) launch(r).gitEnv else emptyMap()) } }
+    private fun git(r: SwarmRun) = SwarmGit(r, Projects.guest(project), "$guest/copies", "$guest/${SwarmWall.HUB}") { folder ->
+        // Git runs settings and hooks it finds in a folder, and agents can write in these. So they stay behind the wall.
+        val theirs = folder.startsWith("$guest/"); Repo { app.linux.capture(it, folder, if (theirs) launch(r).gitEnv else emptyMap(), if (theirs) binds(r) else emptyMap()) }
+    }
     private fun launch(r: SwarmRun) = SwarmLaunch(r, "$guest/board", "$guest/files")
     private fun key(name: String) = prefix + name
     private val AgentView.running get() = session?.isRunning == true
@@ -105,14 +116,16 @@ class Swarm(private val app: App, val project: String) {
             if (!s.head.hasCommits) throw IOException("Make a first commit in the Git tab, so the agents have something to copy")
             if (s.changes.isNotEmpty()) throw IOException("Commit your changes in the Git tab first. The agents only get what is committed")
             if (app.projects.gitUser() == null) throw IOException("Git needs your name and email first. Add them in the Git tab")
-            val r = SwarmRun(java.lang.Long.toString(System.currentTimeMillis() / 1000, 36), project, goal.trim(), s.head.branch ?: throw IOException("Switch to a branch in the Git tab first"), app.projects.repo(project).commitId(), agents, System.currentTimeMillis(), flowSettings.clamped())
-            if (host.exists()) app.linux.deleteTree(host)
+            val r = SwarmRun(java.lang.Long.toString(System.currentTimeMillis() / 1000, 36), project, goal.trim(), s.head.branch ?: throw IOException("Switch to a branch in the Git tab first"), app.projects.repo(project).commitId(), agents, System.currentTimeMillis(), flowSettings.clamped(), walled = true)
+            app.linux.deleteTree(host); app.linux.deleteTree(walls)
             File(host, "copies").mkdirs(); File(host, "files/no-github").mkdirs()
             try {
                 board.create(agents.map { it.name }); writeFiles(r)
+                val files = app.linux.capture(listOf("git", "-c", "core.quotePath=false", "ls-files"), Projects.guest(project)).text.lines()
+                board.prepare(ProjectMap.of(files), if (lessons.isFile) lessons.readLines().filter { it.isNotBlank() } else emptyList())
                 git(r).makeCopies(); addHooks(r)
                 File(host, "run.json").writeText(r.toJson())
-            } catch (e: Throwable) { app.linux.deleteTree(host); throw e }
+            } catch (e: Throwable) { app.linux.deleteTree(host); app.linux.deleteTree(walls); throw e }
             r
         }
         prefs.edit().putString("team2", r.toJson()).putString("flow", flowSettings.clamped().toJson().toString()).apply()
@@ -138,13 +151,13 @@ class Swarm(private val app: App, val project: String) {
     private fun open(r: SwarmRun, a: Agent, again: Boolean) {
         val folder = "$guest/copies/${a.name}"
         val resume = if (!again) null else when (a.tool) {
-            AgentTool.CLAUDE -> a.session.takeIf { File(app.linux.rootfs, "root/.claude/projects/${Transcript.folderName(folder)}/$it.jsonl").isFile }
+            AgentTool.CLAUDE -> a.session.takeIf { File(if (r.walled) wall.chats else File(app.linux.rootfs, "root/.claude/projects"), "${Transcript.folderName(folder)}/$it.jsonl").isFile }
             AgentTool.ANTIGRAVITY -> board.antigravitySession(a.name)
         }
         File(host, "board/state/${a.name}").delete()
         app.terminals.close(key(a.name))
         val program = if (a.tool == AgentTool.CLAUDE) "claude" else Antigravity.PROGRAM
-        val s = app.terminals.open(key(a.name), folder, launch(r).command(a, program, resume), "Agents are working in $project", launch(r).env(a))
+        val s = app.terminals.open(key(a.name), folder, launch(r).command(a, program, resume), "Agents are working in $project", launch(r).env(a), binds(r))
         // A terminal's program only starts once it has a size, and this one may not be on screen.
         s.updateSize(60, 20, 10, 20)
         starting = a.name; openedAt[a.name] = SystemClock.elapsedRealtime()
@@ -272,7 +285,7 @@ class Swarm(private val app: App, val project: String) {
 
     /**
      * In a workflow, an agent that has stopped only hears its next step if something types into its terminal. This types the
-     * same line as the Nudge button, only when the person or the coordinator wrote to it, and never while it's asking anything.
+     * same line as the Nudge button, only when someone wrote to it, and never while it's asking anything.
      */
     private fun wake() {
         val now = SystemClock.elapsedRealtime()
@@ -289,7 +302,7 @@ class Swarm(private val app: App, val project: String) {
     fun appear() { if (run != null) { look(); watch() } }
 
     private fun look() {
-        val r = run ?: run { agents = emptyList(); messages = emptyList(); return }
+        val r = run ?: run { agents = emptyList(); messages = emptyList(); tasks = emptyList(); notes = emptyList(); return }
         val now = r.agents.map { a ->
             val s = app.terminals.find(key(a.name))
             val state = when { s?.isRunning == true -> board.state(a.name).let {
@@ -303,6 +316,7 @@ class Swarm(private val app: App, val project: String) {
         if (now.isNotEmpty() && now.all { it.state == AgentState.DONE } && agents.any { it.state != AgentState.DONE } && agents.isNotEmpty()) app.alert(project, 3, "The swarm has finished in $project", "Combine the work to see the result")
         if (now != agents) agents = now
         if (board.messageCount() != messages.size) messages = board.messages()
+        board.tasks().let { if (it != tasks) tasks = it }; board.notes().let { if (it != notes) notes = it }
     }
 
     /** Someone typed in an agent's terminal. If it was asking something, this may be the answer. */
@@ -331,8 +345,9 @@ class Swarm(private val app: App, val project: String) {
     /** The project's own test command, if it has one. Reads files: use it off the main thread. */
     fun testCommand(): RunChoice? = File(host, "copies/${SwarmRun.COMBINED}").let { d -> ProjectType.choices(d.list().orEmpty().toList(), File(d, "package.json").takeIf { it.isFile }?.let(Projects::readText)) }.firstOrNull { it.label.contains("test", ignoreCase = true) && it.command.isNotEmpty() }
     private fun openExtra(test: Boolean, guestCommand: List<String>, env: Map<String, String> = emptyMap()) {
+        val r = run ?: return
         closeExtra(); extraIsTest = test
-        extra = app.terminals.open(key(SwarmRun.COMBINED), "$guest/copies/${SwarmRun.COMBINED}", guestCommand, if (test) "Testing $project" else "Claude is fixing a conflict in $project", env)
+        extra = app.terminals.open(key(SwarmRun.COMBINED), "$guest/copies/${SwarmRun.COMBINED}", guestCommand, if (test) "Testing $project" else "Claude is fixing a conflict in $project", env, binds(r))
     }
     // CI=1 makes runners such as vitest finish instead of watching for changes.
     fun test(c: RunChoice) = openExtra(true, listOf("/bin/bash", "-lc", c.command), mapOf("CI" to "1"))
@@ -340,17 +355,21 @@ class Swarm(private val app: App, val project: String) {
         "Several agents worked on this project on separate branches, and their work is being merged here. These files have conflicts with ${c.with}'s work:\n\n${c.files.joinToString("\n") { "- $it" }}\n\nThe goal was: ${run?.goal}\n\nResolve them so the intent of both sides is kept, finish the merge commit, and tell me what you decided. Don't push."))
 
     fun accept() { val r = run ?: return; act("Adding the work to ${r.branch}") {
-        withContext(Dispatchers.IO) { git(r).accept() }
+        withContext(Dispatchers.IO) {
+            git(r).accept()
+            // What this team learned helps the next one.
+            runCatching { SwarmBoard.lessons(board.notes()).let { if (it.isNotEmpty()) { lessons.parentFile!!.mkdirs(); SafeFile.write(lessons, it.joinToString("\n")) } } }
+        }
         end(r); done = "The swarm's work is on ${r.branch} now"; app.gitWork(project).refresh()
     } }
     fun throwAway() { val r = run ?: return; act("Throwing the swarm's work away") { end(r) } }
     private suspend fun end(r: SwarmRun) {
         stopAll(); extraExit = null
-        withContext(Dispatchers.IO) { git(r).throwAway(); app.linux.deleteTree(host) }
+        withContext(Dispatchers.IO) { git(r).throwAway(); app.linux.deleteTree(host); app.linux.deleteTree(walls) }
         run = null; result = null; flow = null; flowConflict = null; lastReady = null; plan = null; flowTesting = false; look()
     }
     /** The project is being deleted. */
-    suspend fun forget() { stopAll(); run = null; watching?.cancel(); withContext(Dispatchers.IO) { if (host.exists()) app.linux.deleteTree(host) } }
+    suspend fun forget() { stopAll(); run = null; watching?.cancel(); withContext(Dispatchers.IO) { app.linux.deleteTree(host); app.linux.deleteTree(walls); lessons.delete() } }
 }
 
 /** Google's own command line agent, installed and signed in by the person through Google's own script and page. */
@@ -360,6 +379,4 @@ object Antigravity {
     fun signedIn(app: App) = installed(app) && app.linux.capture(listOf(PROGRAM, "login", "--status")).code == 0
     /** Each model's id and Google's name for it. One per line, with a tab between. */
     fun models(app: App): Map<String, String> = app.linux.capture(listOf(PROGRAM, "models")).takeIf { it.code == 0 }?.text.orEmpty().lines().map { it.split('\t') }.filter { it.size >= 2 && it[0].isNotBlank() }.associate { it[0].trim() to it[1].trim() }
-    /** Antigravity only opens a browser when it thinks there is a screen. The link then goes through xdg-open to the phone's browser. */
-    val SETUP = listOf("/bin/bash", "-lc", "{ [ -x $PROGRAM ] || { curl -fsSL -o /tmp/agy-install.sh https://antigravity.google/cli/install.sh && bash /tmp/agy-install.sh; }; } && { $PROGRAM login --status || DISPLAY=:0 $PROGRAM login; } || { echo; read -rp 'That did not work. Press Enter to go back. '; }")
 }

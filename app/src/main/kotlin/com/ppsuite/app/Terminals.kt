@@ -25,9 +25,9 @@ class Terminals(private val app: App) {
     fun running(key: String) = sessions[key]?.takeIf { it.isRunning }
 
     /** The running terminal for [key], or a new one. */
-    fun open(key: String, cwd: String, guest: List<String> = listOf("/bin/bash", "-l"), note: String = "Terminal open", env: Map<String, String> = emptyMap()): TerminalSession {
+    fun open(key: String, cwd: String, guest: List<String> = listOf("/bin/bash", "-l"), note: String = "Terminal open", env: Map<String, String> = emptyMap(), wall: Map<String, String> = emptyMap()): TerminalSession {
         running(key)?.let { return it }
-        val cmd = app.linux.command(guest, cwd, mapOf("BROWSER" to "/usr/local/bin/xdg-open") + env)
+        val cmd = app.linux.command(guest, cwd, mapOf("BROWSER" to "/usr/local/bin/xdg-open") + env, wall)
         val host = app.linux.hostEnv.map { (k, v) -> "$k=$v" }.toTypedArray()
         KeepAliveService.hold(app, "terminal:$key", note)
         return TerminalSession(cmd[0], app.filesDir.path, cmd.toTypedArray(), host, 5000, client).also { sessions[key] = it }

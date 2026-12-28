@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); openFrom(intent) }
     private fun openFrom(i: Intent?) { i?.getStringExtra("project")?.let { app.openProject.value = it; i.removeExtra("project") } }
     override fun onStart() { super.onStart(); app.visible = true }
-    override fun onStop() { app.visible = false; super.onStop() }
+    override fun onStop() { app.visible = false; app.keepTyping(); super.onStop() }
 
     @Composable
     private fun Main() {
@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
         val m = Modifier.fillMaxSize().safeDrawingPadding()
         val home = { route = "projects" }
         val backToOrigin = {
-            route = if (route in setOf("github", "antigravity", "tools", "terminal", "settings") && from != route) from else "projects"
+            route = if (route == "privacy") "settings" else if (route in setOf("github", "antigravity", "tools", "terminal", "settings") && from != route) from else "projects"
         }
         fun goSub(dest: String) {
             from = route
@@ -73,7 +73,9 @@ class MainActivity : ComponentActivity() {
         BackHandler(route != "projects") { backToOrigin() }
         when {
             !setup.ready -> SetupScreen(app, m)
-            route == "login" -> TerminalScreen(app, "login", "/root", m, listOf("claude", "auth", "login")) { app.checkAccount(); home() }
+            route == "login" -> SignInScreen(m, home) { console -> route = if (console) "login-console" else "login-plan" }
+            route.startsWith("login-") -> TerminalScreen(app, route, "/root", m, listOf("claude", "auth", "login", if (route == "login-console") "--console" else "--claudeai")) { app.checkAccount(); home() }
+            route == "privacy" -> PrivacyScreen(m) { route = "settings" }
             route == "terminal" -> Column(m) {
                 ScreenHeader("Terminal", back = { route = from })
                 TerminalScreen(app, "home", "/root", Modifier.weight(1f).fillMaxWidth())
@@ -81,7 +83,7 @@ class MainActivity : ComponentActivity() {
             route == "github" -> GitHubScreen(app, m) { route = from }
             route == "antigravity" -> AntigravityScreen(app, m) { route = from }
             route == "tools" -> ToolkitsScreen(app, m, back = { route = from })
-            route == "settings" -> SettingsScreen(app, m) { route = from }
+            route == "settings" -> SettingsScreen(app, m, { route = "privacy" }) { route = from }
             route.startsWith("p/") -> ProjectScreen(
                 app = app,
                 name = route.removePrefix("p/"),
@@ -104,6 +106,19 @@ class MainActivity : ComponentActivity() {
                 antigravity = { goSub("antigravity") },
                 settings = { goSub("settings") },
             )
+        }
+    }
+
+    /** Claude Code signs in on Anthropic's own page either way. */
+    @Composable
+    private fun SignInScreen(modifier: Modifier, back: () -> Unit, start: (console: Boolean) -> Unit) = Column(modifier) {
+        ScreenHeader("Sign in to Claude", back)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Claude Code opens Anthropic's page in your browser. PP Suite never sees your password.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button({ start(false) }, Modifier.fillMaxWidth().height(52.dp)) { Text("Use my Claude plan") }
+            Text("Pro, Max, Team or Enterprise. Uses your plan's limits.", style = MaterialTheme.typography.bodySmall)
+            OutlinedButton({ start(true) }, Modifier.fillMaxWidth().height(52.dp)) { Text("Use an Anthropic Console account") }
+            Text("Pays for what you use, as with an API key.", style = MaterialTheme.typography.bodySmall)
         }
     }
 
@@ -132,12 +147,13 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(s.log.size) { if (s.log.isNotEmpty()) list.scrollToItem(s.log.size - 1) }
         Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Portable Programming Suite", style = MaterialTheme.typography.headlineSmall)
-            for (step in Step.entries) Text(
+            if (s.outdated) Text("This update of PP Suite brings newer tools. Your projects, chats and sign-ins stay as they are.")
+            for (step in Edition.steps) Text(
                 (if (step in s.done) "✓ " else if (step == s.running) "… " else "○ ") + step.label +
                     if (step == Step.CHECK && s.version != null) ": ${s.version}" else ""
             )
             s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (s.running == null) Button({ app.startSetup() }) { Text(if (s.error != null) "Try again" else "Set up (downloads about 250 MB)") }
+            if (s.running == null) Button({ app.startSetup() }) { Text(if (s.error != null) "Try again" else if (s.outdated) "Update" else Edition.SETUP_NOTE) }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), list) { items(s.log) { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp) } }
         }
     }

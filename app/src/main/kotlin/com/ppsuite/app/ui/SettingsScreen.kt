@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ppsuite.app.App
 import com.ppsuite.app.BuildConfig
+import com.ppsuite.app.Edition
 import com.ppsuite.app.KeepAliveService
 import com.ppsuite.core.AppSettings
 import com.ppsuite.core.Backup
@@ -54,7 +55,7 @@ private data class PendingRestore(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(app: App, modifier: Modifier, back: () -> Unit) {
+fun SettingsScreen(app: App, modifier: Modifier, privacy: () -> Unit, back: () -> Unit) {
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val linuxState by app.linux.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -70,6 +71,8 @@ fun SettingsScreen(app: App, modifier: Modifier, back: () -> Unit) {
     var backupResult by remember { mutableStateOf<String?>(null) }
     var backupError by remember { mutableStateOf<String?>(null) }
     var pendingRestore by remember { mutableStateOf<PendingRestore?>(null) }
+    var repairing by remember { mutableStateOf(false) }
+    val toolUpdate by app.toolUpdate.collectAsStateWithLifecycle()
     var showLicences by remember { mutableStateOf(false) }
 
     suspend fun loadStorage() {
@@ -102,14 +105,15 @@ fun SettingsScreen(app: App, modifier: Modifier, back: () -> Unit) {
                 val names = app.projects.names()
                 if (names.isEmpty()) throw java.io.IOException("There are no projects to back up yet.")
                 context.contentResolver.openOutputStream(uri)!!.use { out ->
-                    Backup.write(app.linux.projects, names, out) { count -> backupFiles = count }
+                    val extras = Backup.Extras(names.associateWith { app.chats.files(it) }, app.settings.state.value.encode())
+                    Backup.write(app.linux.projects, names, out, extras) { count -> backupFiles = count }
                 }
             }
             KeepAliveService.release(app, "backup")
             withContext(Dispatchers.Main) {
                 app.settings.backupBusy.value = null
                 outcome.onSuccess { s ->
-                    backupResult = "Backed up ${s.projects.size} ${if (s.projects.size == 1) "project" else "projects"} (${s.files} files)."
+                    backupResult = "Backed up ${s.projects.size} ${if (s.projects.size == 1) "project" else "projects"} (${s.files} files), ${s.chats} ${if (s.chats == 1) "chat" else "chats"} and your settings."
                 }.onFailure { e ->
                     backupError = "Backup failed: ${e.message ?: "Could not write the file"}"
                 }
@@ -148,14 +152,15 @@ fun SettingsScreen(app: App, modifier: Modifier, back: () -> Unit) {
         app.scope.launch {
             val outcome = runCatching {
                 context.contentResolver.openInputStream(pending.uri)!!.use { input ->
-                    Backup.restore(input, app.linux.projects) { count -> backupFiles = count }
+                    Backup.restore(input, app.linux.projects, { app.chats.folder(it) }) { count -> backupFiles = count }
                 }
             }
             KeepAliveService.release(app, "backup")
             withContext(Dispatchers.Main) {
                 app.settings.backupBusy.value = null
                 outcome.onSuccess { restored ->
-                    backupResult = "Restored ${restored.joinToString(", ")}."
+                    app.settings.update { AppSettings.restored(restored.settings, it) }
+                    backupResult = "Restored ${restored.names.values.joinToString(", ")}" + if (restored.chats > 0) " and ${restored.chats} ${if (restored.chats == 1) "chat" else "chats"}." else "."
                     scope.launch { loadStorage() }
                 }.onFailure { e ->
                     backupError = "Restore failed: ${e.message ?: "Could not restore the backup"}"
@@ -216,6 +221,17 @@ fun SettingsScreen(app: App, modifier: Modifier, back: () -> Unit) {
                 )
             }
 
+            SectionCard("Editor") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Save by itself")
+                        Text("Writes your typing to the file a moment after you stop. Switched off, unsaved typing is still kept until you save it or throw it away.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(settings.autosave, { on -> app.settings.update { it.copy(autosave = on) } })
+                }
+            }
+
             // 2. Default Claude mode & Git identity
             SectionCard("Chat & Git defaults") {
                 Text("Default mode for new chats", style = MaterialTheme.typography.labelLarge)
@@ -262,7 +278,7 @@ fun SettingsScreen(app: App, modifier: Modifier, back: () -> Unit) {
             // 3. Multi-project Backup & Restore
             SectionCard("Backup & restore") {
                 Text(
-                    "Save every project and its Git history into one ordinary zip file, or bring projects back from an earlier backup. Restoring never overwrites an existing project.",
+                    "Save every project with its Git history and chats, and your settings, into one ordinary zip file, or bring them back from an earlier backup. Restoring never overwrites an existing project. Sign-ins aren't included. Chats can hold private things, so keep the file somewhere safe.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -315,15 +331,22 @@ fun SettingsScreen(app: App, modifier: Modifier, back: () -> Unit) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 InfoRow("PP Suite", "v${BuildConfig.VERSION_NAME}")
                 linuxState.version?.takeIf { it.isNotBlank() }?.let { InfoRow("Engine", it) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (Edition.update != null) OutlinedButton({ app.updateTools() }, enabled = toolUpdate != App.UPDATING) { Text("Update Claude Code and tools") }
+                    OutlinedButton({ repairing = true }, enabled = toolUpdate != App.UPDATING && backupBusy == null) { Text("Repair Linux") }
+                }
+                if (toolUpdate == App.UPDATING) { Text(linuxState.log.lastOrNull().orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 1); LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                else toolUpdate?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
 
             // 5. Open-source credits & licences
             SectionCard("About & open-source licences") {
                 Text(
-                    "PP Suite is independent and is not made by or affiliated with Anthropic or Google. Claude Code and Antigravity are downloaded unmodified from their makers and used under each maker's own terms.",
+                    "PP Suite is independent and is not made by or affiliated with Anthropic or Google. " + (if (Edition.PLAY) "It runs Claude Code, unmodified, under Anthropic's own terms." else "Claude Code and Antigravity are downloaded unmodified from their makers and used under each maker's own terms."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                TextButton(privacy, contentPadding = PaddingValues(0.dp)) { Text("Privacy") }
                 TextButton({ showLicences = !showLicences }, contentPadding = PaddingValues(0.dp)) {
                     Text(if (showLicences) "Hide open-source components" else "Show open-source components (${AppSettings.CREDITS.size})")
                 }
@@ -359,10 +382,16 @@ fun SettingsScreen(app: App, modifier: Modifier, back: () -> Unit) {
         )
     }
 
+    if (repairing) Confirm(
+        title = "Repair Linux?",
+        text = "Puts in a clean copy and closes every chat, swarm and terminal. Your projects, chats, settings and sign-ins stay." + if (Edition.PLAY) "" else " It downloads the tools again, about 250 MB. Tools you added, such as Go or Rust, have to be added again.",
+        yes = "Repair", onYes = { repairing = false; app.repairLinux() }, onNo = { repairing = false },
+    )
+
     pendingRestore?.let { pending ->
         Confirm(
             title = "Restore ${pending.summary.projects.size} ${if (pending.summary.projects.size == 1) "project" else "projects"}?",
-            text = "Includes ${pending.summary.files} files:\n\n${pending.summary.projects.joinToString(", ")}\n\nExisting projects on this phone are never replaced — any matching name gets a number added.",
+            text = "Includes ${pending.summary.files} files${if (pending.summary.chats > 0) " and ${pending.summary.chats} chats" else ""}:\n\n${pending.summary.projects.joinToString(", ")}\n\nExisting projects on this phone are never replaced. Any matching name gets a number added.",
             yes = "Restore",
             onYes = { runRestore(pending) },
             onNo = { pendingRestore = null },

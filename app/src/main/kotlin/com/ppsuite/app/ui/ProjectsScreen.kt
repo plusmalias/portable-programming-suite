@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ppsuite.app.App
+import com.ppsuite.app.Edition
 import com.ppsuite.app.ProjectInfo
 import com.ppsuite.app.Projects
 import com.ppsuite.core.AgentState
@@ -161,16 +162,12 @@ fun ProjectsScreen(
                     }
                 }
             }
-            IconButton(onClick = tools) { Icon(Icons.Default.Build, contentDescription = "Tools") }
             IconButton(onClick = settings) { Icon(Icons.Default.Settings, contentDescription = "Settings and backup") }
             Box {
                 IconButton(onClick = { overflow = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More destinations") }
                 DropdownMenu(overflow, { overflow = false }) {
-                    DropdownMenuItem({ Text("Settings & backup") }, { overflow = false; settings() })
-                    DropdownMenuItem({ Text("Tools") }, { overflow = false; tools() })
                     DropdownMenuItem({ Text("GitHub account") }, { overflow = false; gitHub() })
-                    DropdownMenuItem({ Text("Antigravity setup") }, { overflow = false; antigravity() })
-                    DropdownMenuItem({ Text("Linux terminal") }, { overflow = false; terminal() })
+                    if (Edition.antigravity != null) DropdownMenuItem({ Text("Antigravity setup") }, { overflow = false; antigravity() })
                     DropdownMenuItem({ Text("Claude sign-in") }, { overflow = false; signIn() })
                 }
             }
@@ -384,7 +381,7 @@ fun ProjectsScreen(
         "delete" -> target?.let { n ->
             Confirm(
                 "Delete $n?",
-                "This permanently deletes the project from this phone. ${(info?.get(n) ?: ProjectInfo(n)).summary}.",
+                "This permanently deletes the project and its chats from this phone. ${(info?.get(n) ?: ProjectInfo(n)).summary}.",
                 "Delete",
                 {
                     dialog = null
@@ -552,7 +549,7 @@ fun ProjectScreen(
             val m = Modifier.weight(1f).fillMaxWidth()
             val askClaude = { text: String -> chat.send(text); tab = 0 }
             when (tab) {
-                0 -> ChatTab(chat, signIn, m)
+                0 -> ChatTab(app, chat, signIn, m)
                 1 -> SwarmTab(app, name, m, { tab = 5 }, antigravity)
                 2 -> FilesTab(app, name, m)
                 3 -> RunTab(app, name, m, { tab = 4 }, askClaude)

@@ -85,7 +85,7 @@ class Projects(private val linux: Linux) {
     }
 
     companion object {
-        private const val MAX_TEXT = 512 * 1024
+        private const val MAX_TEXT = 2 * 1024 * 1024
         fun guest(name: String) = "${Proot.GUEST_PROJECTS}/$name"
 
         /** Null when the file isn't text or is too large to edit here. */

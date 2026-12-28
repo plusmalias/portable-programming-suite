@@ -24,7 +24,7 @@ object Transcript {
         var s = ChatState(sessionId = sessionId)
         for (o in lines.mapNotNull(::entry)) {
             val text = userText(o)
-            if (text != null) s = s.copy(items = s.items + ChatItem.User(text))
+            if (text != null) s = s.copy(items = s.items + ChatItem.User(text, pictures(o)))
             else Protocol.parse(o.toString()).forEach { s = s.on(it) }
         }
         return s.disconnected(null)
@@ -32,7 +32,7 @@ object Transcript {
 
     /** The first thing the user said, as a title. */
     fun title(lines: Sequence<String>): String? =
-        lines.mapNotNull(::entry).mapNotNull(::userText).firstOrNull()?.lineSequence()?.first()?.take(80)
+        lines.mapNotNull(::entry).mapNotNull(::userText).map { it.ifEmpty { "Photo" } }.firstOrNull()?.lineSequence()?.first()?.take(80)
 
     private fun entry(line: String): JsonObject? {
         // Most lines are bookkeeping and can be large, so don't parse them.
@@ -52,6 +52,7 @@ object Transcript {
             else -> null
         }
         // Wrapped lines like <command-name> are the CLI talking to itself.
-        return text?.takeIf { it.isNotBlank() && !it.startsWith("<") }
+        return text?.takeIf { (it.isNotBlank() || pictures(o) > 0) && !it.startsWith("<") }
     }
+    private fun pictures(o: JsonObject) = (o.obj("message")?.get("content") as? JsonArray)?.count { (it as? JsonObject)?.str("type") == "image" } ?: 0
 }

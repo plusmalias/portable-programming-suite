@@ -37,4 +37,26 @@ class SafetyTest {
         assertTrue(Transcript.belongs(chat("/root/projects/my.app/src"), "/root/projects/my.app")); assertFalse(Transcript.belongs(chat("/root/projects/my.apps"), "/root/projects/my.app"))
         assertTrue(Transcript.belongs(sequenceOf("""{"type":"user"}""", "junk"), "/root/projects/a"))
     }
+
+    @Test fun `repairing Linux keeps the home folder, even when it's cut off at any point`() {
+        class Cut : RuntimeException()
+        // Stops before the n-th thing the swap does to the disk, as a flat battery would, then starts again.
+        for (n in 0..6) {
+            val base = tmp.newFolder("base$n"); File(base, "alpine/root/.claude").mkdirs(); File(base, "alpine/root/.claude/chat").writeText("mine"); File(base, "alpine/broken").writeText("x")
+            File(base, "alpine.partial/root").mkdirs(); File(base, "alpine.partial/root/fresh").writeText(""); File(base, "alpine.partial/bin").writeText("new")
+            var left = n
+            fun rm(f: File) { if (left-- == 0) throw Cut(); f.deleteRecursively() }
+            try { RootfsSwap(base, ::rm).start() } catch (e: Cut) { RootfsSwap(base) { it.deleteRecursively() }.finish() }
+            assertEquals("mine", File(base, "alpine/root/.claude/chat").readText(), "$n"); assertEquals("new", File(base, "alpine/bin").readText()); assertFalse(File(base, "alpine/broken").exists() || File(base, "alpine/root/fresh").exists()); assertEquals(listOf("alpine"), base.list()!!.toList())
+        }
+        // Every place it can stop, made by hand: marked; old one moved aside; home moved; new one in place.
+        fun state(name: String, make: File.() -> Unit) { val b = tmp.newFolder(name); File(b, "alpine.swap").writeText(""); b.make(); RootfsSwap(b) { it.deleteRecursively() }.finish(); assertEquals("mine", File(b, "alpine/root/x").readText(), name); assertEquals("new", File(b, "alpine/bin").readText()); assertEquals(listOf("alpine"), b.list()!!.toList()) }
+        fun File.put(path: String, text: String) = File(this, path).run { parentFile.mkdirs(); writeText(text) }
+        state("s1") { put("alpine/root/x", "mine"); put("alpine.partial/bin", "new"); put("alpine.partial/root/y", "") }
+        state("s2") { put("alpine.old/root/x", "mine"); put("alpine.partial/bin", "new"); put("alpine.partial/root/y", "") }
+        state("s3") { put("alpine.old/etc", ""); put("alpine.partial/bin", "new"); put("alpine.partial/root/x", "mine") }
+        state("s4") { put("alpine.old/etc", ""); put("alpine/bin", "new"); put("alpine/root/x", "mine") }
+        // A first set-up has no old one, and nothing happens without a mark.
+        val first = tmp.newFolder("first"); first.put("alpine.partial/bin", "new"); RootfsSwap(first) { it.deleteRecursively() }.apply { finish(); assertFalse(now.exists()); start(); assertTrue(now.exists()) }
+    }
 }

@@ -137,7 +137,7 @@ class SwarmFlow(private val run: SwarmRun, private val settings: FlowSettings) {
     private fun fix(s: FlowState): Step {
         val n = s.copy(stage = Stage.BUILD, round = s.round + 1, hold = Hold.NONE, note = "")
         return n to listOf(FlowAction.Reopen(makers.map { it.name })) + makers.map { FlowAction.Say(it.name, fixBrief(it, n)) } +
-            checkers.filter { it !in makers }.map { FlowAction.Say(it.name, "Round ${n.round} of $rounds: the others are fixing what the review found. Don't change files. ${waitHow(it).replaceFirstChar(Char::uppercase)} until the next review.") }
+            checkers.filter { it !in makers }.map { FlowAction.Say(it.name, "Round ${n.round} of $rounds: the others are fixing what the review found. Don't change files. The next review comes later: ${waitHow(it)}.") }
     }
 
     /** The person's way out of [Stage.NEEDS_YOU]: combine again after a conflict is fixed, or allow one more round. */
@@ -155,17 +155,18 @@ class SwarmFlow(private val run: SwarmRun, private val settings: FlowSettings) {
 
     // ---- what the coordinator tells each agent ----
 
-    fun waitHow(a: Agent) = if (a.tool == AgentTool.CLAUDE) "keep running `swarm wait 540` (Bash timeout 600000 ms) until the coordinator writes"
-        else "keep running `swarm wait` until the coordinator writes"
+    fun waitHow(a: Agent) = waiting(a)
     private fun roleLine(a: Agent) = "${a.name} (${a.job.label.lowercase()}${if (a.brief.isNotEmpty()) ": ${a.brief}" else ""})"
 
     private fun planBrief(a: Agent) = buildString {
         append("Stage: plan. You are the lead. Before anyone changes a file, explore the project${if (settings.helpers && a.tool == AgentTool.CLAUDE) " (the explorer helper is good for this)" else ""} and write a plan for the goal that the others can follow.\n")
         append("The team: ${run.agents.joinToString("; ") { roleLine(it) }}.\n")
         append("The plan should say: what will change and why, the files and the interfaces between the parts (exact names and signatures), who does which part so that no two agents edit the same file, and how it will be tested.\n")
-        append("Save it with `swarm plan --file FILE` (write it to a file outside the project, such as /tmp/plan.md). Don't commit it. The person reads it next. Then ${waitHow(a)}.")
+        append("Then put the work on the team's list, one piece per task, with the files each one owns: `swarm task add \"what to do\" --for NAME --files \"path path\"`. Small pieces are better: they can be done side by side.\n")
+        append("`swarm map` shows the project's files. If you learn how the parts fit together, save a better one page map with `swarm map --file FILE`, and put anything else the others need in `swarm note`.\n")
+        append("Save the plan with `swarm plan --file FILE` (write it to a file outside the project, such as /tmp/plan.md). Don't commit it. The person reads it next. Then ${waitHow(a)}.")
     }
-    private fun planWait(a: Agent) = "Stage: plan. ${lead.name} is writing the plan. Don't change any files yet. You may look around the project to be ready. ${waitHow(a).replaceFirstChar(Char::uppercase)} with your part."
+    private fun planWait(a: Agent) = "Stage: plan. ${lead.name} is writing the plan. Don't change any files yet. You may look around the project to be ready. Your part comes next: ${waitHow(a)}."
 
     private fun buildBrief(a: Agent, s: FlowState, plan: String?) = buildString {
         append("Stage: build, round ${s.round} of $rounds.\n")
@@ -176,6 +177,7 @@ class SwarmFlow(private val run: SwarmRun, private val settings: FlowSettings) {
         }
         append("Your part: ${a.brief}\n")
         if (a.job == AgentJob.TESTER) append("Write tests for what the builders make, against the agreed interfaces. Ask them for exact names with `swarm say` when you need them.\n")
+        append("Take your work from `swarm tasks`: claim a task before you start it and finish it after. When yours are done, take any that is still open.\n")
         append("When your part is finished and its tests pass, commit it, run `swarm done \"what you did\"`, then ${waitHow(a)}.")
     }
 
@@ -199,5 +201,8 @@ class SwarmFlow(private val run: SwarmRun, private val settings: FlowSettings) {
         append("Fix what belongs to your part, and tell the owner with `swarm say` when something belongs to someone else. Run the tests, commit, then run `swarm done \"what you fixed\"` and ${waitHow(a)}.")
     }
 
-    companion object { const val TAIL = 3000; const val COORDINATOR = "Coordinator" }
+    companion object { const val TAIL = 3000; const val COORDINATOR = "Coordinator"
+        /** One long wait catches a quick answer. After that, stopping is free, and the app wakes the agent: asking again and again uses up the person's plan. */
+        fun waiting(a: Agent) = "run `swarm wait${if (a.tool == AgentTool.CLAUDE) " 540` (Bash timeout 600000 ms)" else "`"} once, and if nothing comes, just stop: the app wakes you when there is something for you"
+    }
 }
