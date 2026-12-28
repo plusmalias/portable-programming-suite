@@ -35,7 +35,7 @@ class App : Application() {
     /** Android may close the app soon. */
     fun keepTyping() = openFiles.values.forEach { it.keepAll() }
     /** Stops everything that belongs to a project, before it is deleted. */
-    suspend fun closeProject(name: String) { swarm(name).forget(); swarms.remove(name); terminals.close(name); runner.forget(name); openFiles.remove(name); gitWork.remove(name); chats.forget(name); File(filesDir, "drafts/$name").deleteRecursively() }
+    suspend fun closeProject(name: String) { swarm(name).forget(); swarms.remove(name); terminals.close(name); runner.forget(name); openFiles.remove(name)?.forget(); gitWork.remove(name); chats.forget(name); File(filesDir, "drafts/$name").deleteRecursively() }
     /** Work that must outlive a screen. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     /** Null until Claude Code has been asked. */

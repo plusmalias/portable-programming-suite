@@ -32,7 +32,8 @@ class KeepAliveService : Service() {
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(1, note)
         // From here on Android has what it was promised, so the service may stop.
         val finished = synchronized(holds) { if (starting > 0) starting--; starting == 0 && holds.isEmpty() }
-        if (finished) stopSelf() else stayAwake()
+        // Only if nothing new was asked for in between.
+        if (finished) stopSelf(startId) else stayAwake()
         return START_NOT_STICKY
     }
 
@@ -60,20 +61,21 @@ class KeepAliveService : Service() {
         fun hold(c: Context, key: String, text: String) { synchronized(holds) { holds[key] = text }; refresh(c) }
 
         fun release(c: Context, key: String) {
-            val stop = synchronized(holds) { holds.remove(key) ?: return; if (holds.isEmpty()) starting == 0 else null }
-            when (stop) {
-                true -> c.stopService(Intent(c, KeepAliveService::class.java))
-                // A start is still on its way. The service sees that nothing is left and stops itself.
-                false -> {}
-                null -> refresh(c)
+            // Inside the lock, so a new start can't slip in just before the stop.
+            synchronized(holds) {
+                if (holds.remove(key) == null) return
+                if (holds.isNotEmpty()) refresh(c)
+                // With a start still on its way, the service sees that nothing is left and stops itself.
+                else if (starting == 0) c.stopService(Intent(c, KeepAliveService::class.java))
             }
         }
 
-        private fun refresh(c: Context) {
-            synchronized(holds) { starting++ }
+        private fun refresh(c: Context) = synchronized(holds) {
+            starting++
             // Android refuses this from the background. The work still runs, only with less protection.
             runCatching { c.startForegroundService(Intent(c, KeepAliveService::class.java)) }
-                .onFailure { synchronized(holds) { if (starting > 0) starting-- }; Log.w("PPSuite", "Could not start the keep-alive service", it) }
+                .onFailure { if (starting > 0) starting--; Log.w("PPSuite", "Could not start the keep-alive service", it) }
+            Unit
         }
     }
 }

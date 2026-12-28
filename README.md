@@ -11,7 +11,7 @@ GitHub, and set several AI agents to work on one project together. No computer n
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?logo=kotlin&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-4285F4?logo=jetpackcompose&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-110%20green-2ea44f)
+![Tests](https://img.shields.io/badge/tests-109%20green-2ea44f)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-on%20device-D97757)
 ![Linux](https://img.shields.io/badge/Linux-Alpine%20via%20proot-0D597F?logo=alpinelinux&logoColor=white)
 ![Version](https://img.shields.io/badge/version-0.5.0-blue)

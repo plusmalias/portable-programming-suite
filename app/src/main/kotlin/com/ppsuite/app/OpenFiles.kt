@@ -97,6 +97,8 @@ class OpenFiles(private val root: File, private val drafts: Drafts, private val 
         if (current === f) current = files.getOrNull((i - 1).coerceAtLeast(0))
         scope.launch { drafts.drop(f.path) }
     }
+    /** The project is being deleted: nothing may be written after this. */
+    fun forget() { waiting.values.forEach { it.cancel() }; waiting.clear(); files.clear(); current = null }
     /** Closes everything at or under [path]. */
     fun closeUnder(path: String) = files.filter { it.path == path || it.path.startsWith("$path/") }.forEach(::close)
 

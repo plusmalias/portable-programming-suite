@@ -15,7 +15,7 @@ object Edition {
     const val SETUP_NOTE = "Set up"
 
     /** Changes with every new packed Linux, so an update of the app brings its tools along. */
-    fun image(c: Context): String? = c.assets.open("linux.version").use { it.readBytes().decodeToString().trim() }
+    fun image(c: Context): String? = runCatching { c.assets.open("linux.version").use { it.readBytes().decodeToString().trim() } }.getOrNull()
 
     @Suppress("UNUSED_PARAMETER") fun installTools(l: Linux): Unit = error("packed in the app")
     @Suppress("UNUSED_PARAMETER") fun installClaude(l: Linux): Unit = error("packed in the app")

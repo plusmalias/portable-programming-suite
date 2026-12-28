@@ -35,6 +35,11 @@ class WallTest {
         val wall = SwarmWall(host, guest, rootfs, File(tmp.root, "wall"))
         val see = run("cat /root/projects/demo/secret.txt /root/.config/gh/hosts.yml /root/.ssh/id /root/.netrc /root/.claude/projects/*/* /root/.pps/swarm/other/board/plan.md $guest/run.json; ls -A /root/projects; cat $guest/board/agents /root/.claude.json", wall.binds())
         assertEquals("Ada\nclaude", see.text.trim(), see.error)
+        // The team's own script works from in there.
+        SwarmBoard(File(host, "board")).create(listOf("Ada", "Bob")); File("../app/src/main/assets/swarm").copyTo(File(rootfs, "root/swarm"))
+        run("export PPS_SWARM=$guest/board PPS_AGENT=Ada; sh /root/swarm say Bob hi && sh /root/swarm note known && sh /root/swarm task add x && sh /root/swarm task claim 1 && sh /root/swarm done all", wall.binds()).let { assertEquals(0, it.code, it.error) }
+        SwarmBoard(File(host, "board")).let { b -> assertEquals(2, b.unread("Bob")); assertEquals("known", b.notes().single().text); assertEquals("Ada", b.tasks().single().owner); assertEquals(setOf("Ada"), b.done()) }
+        File(host, "board/agents").writeText("Ada\n")
         // Without the wall, everything is there: the test would notice if hiding did nothing.
         assertTrue("mine" in run("cat /root/projects/demo/secret.txt", emptyMap()).text)
         run("echo x > /root/projects/demo; echo x >> /root/.netrc; rm -rf /root/projects/* /root/.ssh/*; echo hi > $guest/board/note; mkdir -p /root/.claude/projects/a; echo c > /root/.claude/projects/a/2.jsonl", wall.binds())

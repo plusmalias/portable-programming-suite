@@ -11,12 +11,12 @@ object Transcript {
 
     /**
      * Whether a saved chat belongs to [folder]. The names above are not unique (my.app and my-app share one), but
-     * every chat says which folder it ran in. One that doesn't say is taken at its word.
+     * every chat says which folder it ran in. [unsure] is the answer for one that doesn't.
      */
-    fun belongs(lines: Sequence<String>, folder: String): Boolean {
+    fun belongs(lines: Sequence<String>, folder: String, unsure: Boolean = true): Boolean {
         val cwd = lines.take(200).firstNotNullOfOrNull { l ->
             if ("\"cwd\"" !in l) null else runCatching { (Protocol.json.parseToJsonElement(l) as JsonObject).str("cwd") }.getOrNull()
-        } ?: return true
+        } ?: return unsure
         return cwd == folder || cwd.startsWith("$folder/")
     }
 

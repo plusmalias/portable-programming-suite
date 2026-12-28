@@ -24,7 +24,7 @@ class Chats(private val app: App) {
     /** The project is being deleted. Its chats go too, so a new project with this name never shows them. */
     suspend fun forget(project: String) {
         open.remove(project)?.stop()
-        withContext(Dispatchers.IO) { files(project).forEach { it.delete() }; app.attachments.forget(project) }
+        withContext(Dispatchers.IO) { folder(project).listFiles { f -> f.extension == "jsonl" }.orEmpty().filter { f -> runCatching { f.useLines { Transcript.belongs(it, Projects.guest(project), unsure = false) } }.getOrDefault(false) }.forEach { it.delete() }; app.attachments.forget(project) }
     }
 
     /** Where Claude Code keeps the chats of a project. Projects with similar names can share this folder. */

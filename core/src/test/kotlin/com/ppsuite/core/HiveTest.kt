@@ -26,6 +26,7 @@ class HiveTest {
         assertTrue("- Ada: use `make x`" in delivered(swarm("Bob", "hook", "claude", "deliver"))); assertEquals("", swarm("Bob", "hook", "claude", "deliver").text)
         // Not to the one who wrote it, and it doesn't use up anyone's share of messages.
         assertEquals("", swarm("Ada", "hook", "claude", "deliver").text); assertFalse(File(dir, "count/Bob").exists())
+        val long = "ü".repeat(400); swarm("Ada", "note", "x$long"); b.notes().last().text.let { assertTrue(it.length in 240..260 && it.endsWith("ü...") && "\uFFFD" !in it, it) }; delivered(swarm("Bob", "hook", "claude", "deliver")); File(dir, "notes").let { f -> f.writeText(f.readLines()[0] + "\n") }; for (n in listOf("Ada", "Bob", "Cy")) File(dir, "seen/$n").delete(); swarm("Bob", "notes"); swarm("Ada", "notes")
         swarm("Bob", "note", "two"); assertTrue("already knows" in swarm("Cy", "note", "two").text); assertEquals(2, b.notes().size)
         assertEquals("- Ada: use `make x` \$(touch pwned) \"q\" \\ %s and more\n- Bob: two", swarm("Cy", "notes").text); assertEquals("", swarm("Cy", "hook", "claude", "deliver").text)
         // With a message at the same time, both arrive.

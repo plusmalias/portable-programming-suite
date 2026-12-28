@@ -21,11 +21,13 @@ export LC_ALL=C
 lock() { n=0; until mkdir "$D/lock" 2>/dev/null; do n=$((n+1)); [ $n -gt 100 ] && rmdir "$D/lock" 2>/dev/null; sleep 0.05; done; trap 'rmdir "$D/lock" 2>/dev/null' EXIT; }
 unlock() { rmdir "$D/lock" 2>/dev/null; trap - EXIT; }
 state() { printf '%s\n' "$1" > "$D/state/$ME.tmp.$$" && mv "$D/state/$ME.tmp.$$" "$D/state/$ME"; }
+# The highest number in a folder, without its zeros. The shell does it itself: starting programs is slow on a phone.
+newest() { last=; for f in "$1"/[0-9]*; do [ -f "$f" ] && last=${f##*/}; done; while :; do case "$last" in 0*) last=${last#0} ;; *) break ;; esac; done; }
 known() { grep -Fxq -- "$1" "$D/agents"; }
 
 send() { # receiver, text
   lock
-  last=$(ls "$D/all" | tail -n 1 | sed 's/^0*//'); id=$(printf '%06d' $(( ${last:-0} + 1 )))
+  newest "$D/all"; id=$(printf '%06d' $(( ${last:-0} + 1 )))
   { printf '%s\n%s\n%s\n' "$ME" "$1" "$(date +%s)"; printf '%s\n' "$2"; } > "$D/tmp.$$"
   while IFS= read -r a; do
     if [ "$a" != "$ME" ] && { [ "$1" = all ] || [ "$1" = "$a" ]; }; then cp "$D/tmp.$$" "$D/inbox/$a/.$id" && mv "$D/inbox/$a/.$id" "$D/inbox/$a/$id"; fi
@@ -71,8 +73,8 @@ fresh() {
   [ -n "$new" ] || return 1
   printf 'New in the notes the team shares:\n%s\n' "$new"
 }
-oneline() { printf '%s' "$*" | tr '\n\t\r' '   ' | cut -c 1-"$W"; }
-W=500
+# One line of at most 500 bytes, never cut in the middle of a letter.
+oneline() { printf '%s\n' "$*" | tr '\n\t\r' '   ' | awk '{ sub(/ +$/, ""); if (length($0) > 500) { $0 = substr($0, 1, 497); sub(/[\300-\377][\200-\277]*$/, ""); $0 = $0 "..." } print }'; }
 # The file of a task number, however it is written: 3, 03 or 003.
 taskfile() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; n=$(printf '%s' "$1" | sed 's/^0*//'); [ -n "$n" ] && [ ${#n} -le 3 ] && T=$D/tasks/$(printf '%03d' "$n") && [ -f "$T" ]; }
 puttask() { { printf '%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "$4"; printf '%s\n' "$5"; } > "$D/tasks/.tmp.$$" && mv "$D/tasks/.tmp.$$" "$T"; }
@@ -129,7 +131,7 @@ case "$1" in
         while [ $# -gt 0 ]; do case "$1" in --for|--files) [ $# -ge 2 ] || { echo "swarm: $1 needs a value" >&2; exit 1; } ;; esac; case "$1" in --for) for_=$2; shift 2 ;; --files) files=$(oneline "$2"); shift 2 ;; *) title="$title${title:+ }$1"; shift ;; esac; done
         [ -n "$title" ] || { echo "Usage: swarm task add \"what to do\" [--for NAME] [--files \"a.kt b.kt\"]" >&2; exit 1; }
         [ -z "$for_" ] || known "$for_" || { echo "swarm: nobody is called $for_" >&2; exit 1; }
-        lock; mkdir -p "$D/tasks"; last=$(ls "$D/tasks" | tail -n 1 | sed 's/^0*//'); n=$(( ${last:-0} + 1 )); [ $n -le 200 ] || { echo "swarm: too many tasks" >&2; exit 1; }
+        lock; mkdir -p "$D/tasks"; newest "$D/tasks"; n=$(( ${last:-0} + 1 )); [ $n -le 200 ] || { echo "swarm: too many tasks" >&2; exit 1; }
         T=$D/tasks/$(printf '%03d' $n); puttask open "$for_" "$files" "$(oneline "$title")" ""; unlock; echo "Added task $n." ;;
       claim|finish|drop) taskfile "$3" || { echo "swarm: there is no task $3. See \`swarm tasks\`." >&2; exit 1; }
         lock; st=$(nth 1); o=$(nth 2); f=$(nth 3); ti=$(nth 4)

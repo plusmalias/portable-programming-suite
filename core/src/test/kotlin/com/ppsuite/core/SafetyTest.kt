@@ -35,7 +35,7 @@ class SafetyTest {
         fun chat(cwd: String) = sequenceOf("""{"type":"summary"}""", """{"type":"user","cwd":"$cwd","message":{"content":"x"}}""")
         assertTrue(Transcript.belongs(chat("/root/projects/my.app"), "/root/projects/my.app")); assertFalse(Transcript.belongs(chat("/root/projects/my-app"), "/root/projects/my.app"))
         assertTrue(Transcript.belongs(chat("/root/projects/my.app/src"), "/root/projects/my.app")); assertFalse(Transcript.belongs(chat("/root/projects/my.apps"), "/root/projects/my.app"))
-        assertTrue(Transcript.belongs(sequenceOf("""{"type":"user"}""", "junk"), "/root/projects/a"))
+        assertTrue(Transcript.belongs(sequenceOf("""{"type":"user"}""", "junk"), "/root/projects/a")); assertFalse(Transcript.belongs(sequenceOf("junk"), "/root/projects/a", unsure = false))
     }
 
     @Test fun `repairing Linux keeps the home folder, even when it's cut off at any point`() {
