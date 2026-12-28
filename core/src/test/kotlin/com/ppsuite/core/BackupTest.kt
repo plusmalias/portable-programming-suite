@@ -25,6 +25,7 @@ class BackupTest {
         val last = File(f.parentFile, ".l2s.tmp_obj_ab0001.0001"); val mid = File(f.parentFile, ".l2s.tmp_obj_ab0001")
         f.renameTo(last); Files.createSymbolicLink(mid.toPath(), last.toPath()); Files.createSymbolicLink(f.toPath(), mid.toPath())
     }
+    private fun restore(i: java.io.InputStream, to: File) = Backup.restore(i, to).names.values.toList()
     private fun backup(vararg names: String) = ByteArrayOutputStream().also { Backup.write(root, names.toList(), it) }.toByteArray()
 
     @Test fun `a Git project made under proot comes back working`() {
@@ -37,7 +38,7 @@ class BackupTest {
 
         val zip = backup("app")
         val sum = Backup.check(zip.inputStream()); assertEquals(listOf("app"), sum.projects)
-        assertEquals(listOf("app"), Backup.restore(zip.inputStream(), other))
+        assertEquals(listOf("app"), restore(zip.inputStream(), other))
         val q = File(other, "app")
         // Without the originals, to prove nothing still points at them.
         p.deleteRecursively()
@@ -51,7 +52,7 @@ class BackupTest {
     @Test fun `restoring never replaces a project`() {
         File(root, "a").mkdirs(); File(root, "a/f").writeText("old"); File(root, "b c").mkdirs(); val zip = backup("a", "b c")
         File(root, "a/f").writeText("new")
-        assertEquals(listOf("a-2", "b c-2"), Backup.restore(zip.inputStream(), root)); assertEquals(listOf("a-3", "b c-3"), Backup.restore(zip.inputStream(), root))
+        assertEquals(listOf("a-2", "b c-2"), restore(zip.inputStream(), root)); assertEquals(listOf("a-3", "b c-3"), restore(zip.inputStream(), root))
         assertEquals("new", File(root, "a/f").readText()); assertEquals("old", File(root, "a-2/f").readText())
     }
 
@@ -75,7 +76,31 @@ class BackupTest {
             assertFailsWith<IOException>(z.joinToString { it.first }) { Backup.restore(zip(*z), other) }
         }
         assertEquals(0, other.list()!!.size); assertEquals(0, outside.list()!!.size); assertFalse(File(tmp.root, "evil").exists())
-        assertEquals(listOf("a"), Backup.restore(zip("a/f" to "x", list(1)), other))
+        assertEquals(listOf("a"), restore(zip("a/f" to "x", list(1)), other))
+    }
+
+    @Test fun `chats and settings come back with their project`() {
+        File(root, "a").mkdirs(); File(root, "a/f").writeText("x"); File(root, "b").mkdirs()
+        val chats = tmp.newFolder("chats"); val one = File(chats, "11-22.jsonl").apply { writeText("""{"type":"user","cwd":"/root/projects/a","message":{"content":"hi"}}""" + "\n") }
+        val o = ByteArrayOutputStream(); Backup.write(root, listOf("a", "b"), o, Backup.Extras(mapOf("a" to listOf(one, File(chats, "gone.jsonl"))), "{}")); val zip = o.toByteArray()
+        Backup.check(zip.inputStream()).let { assertEquals(1, it.chats); assertEquals(1, it.files); assertEquals(listOf("a", "b"), it.projects) }
+        val claude = tmp.newFolder("claude")
+        // The name is taken, so the project and its chat both move to the new one.
+        val r = Backup.restore(zip.inputStream(), root, { File(claude, it) }); assertEquals(mapOf("a" to "a-2", "b" to "b-2"), r.names); assertEquals(1, r.chats); assertEquals("{}", r.settings)
+        val back = File(claude, "a-2/11-22.jsonl"); assertTrue(Transcript.belongs(back.readLines().asSequence(), "/root/projects/a-2")); assertFalse(Transcript.belongs(back.readLines().asSequence(), "/root/projects/a"))
+        assertTrue(root.list()!!.none { it.startsWith(".") })
+        // A chat that is already here is never replaced.
+        val same = tmp.newFolder("same"); File(claude, "a").mkdirs(); File(claude, "a/11-22.jsonl").writeText("newer"); assertEquals(0, Backup.restore(zip.inputStream(), same, { File(claude, it) }).chats); assertEquals("newer", File(claude, "a/11-22.jsonl").readText())
+        // Cut short, or holding something else, it is refused.
+        assertFailsWith<IOException> { Backup.check(zip.copyOf(zip.size / 2).inputStream()) }
+        for (n in listOf(".pp-suite/chats/a/x.sh", ".pp-suite/chats/../x.jsonl", ".pp-suite/x", ".pp-suite/chats/a/../../x.jsonl")) assertFailsWith<IOException>(n) { Backup.restore(zip("a/f" to "x", n to "x", list(1)), other) }
+        assertEquals(0, other.list()!!.size)
+    }
+
+    @Test fun `a backup without chats still opens in older versions`() {
+        File(root, "a").mkdirs(); val o = ByteArrayOutputStream(); Backup.write(root, listOf("a"), o)
+        val z = java.util.zip.ZipInputStream(o.toByteArray().inputStream()); var text = ""; while (true) { val e = z.nextEntry ?: break; if (e.name == "pp-suite-backup.json") text = z.readBytes().decodeToString() }
+        assertTrue("\"version\":1" in text, text)
     }
 
     @Test fun `reads what ripgrep prints`() {

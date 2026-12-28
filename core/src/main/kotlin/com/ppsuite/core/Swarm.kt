@@ -23,7 +23,8 @@ data class Agent(val name: String, val job: AgentJob, val task: String, val tool
 }
 
 data class SwarmRun(val id: String, val project: String, val goal: String, /** The person's branch, and where it was at the start. */ val branch: String, val base: String, val agents: List<Agent>, val created: Long,
-    /** How the team works. Null for swarms started before workflows existed: the agents just talk. */ val flow: FlowSettings? = null) {
+    /** How the team works. Null for swarms started before workflows existed: the agents just talk. */ val flow: FlowSettings? = null,
+    /** The team works behind a [SwarmWall], in its own copy of the history. False for swarms started before that existed. */ val walled: Boolean = false) {
     val prefix get() = "swarm/$id/"
     fun branchOf(a: Agent) = prefix + a.name
     val combined get() = prefix + COMBINED
@@ -31,7 +32,7 @@ data class SwarmRun(val id: String, val project: String, val goal: String, /** T
     fun toJson() = buildJsonObject {
         put("id", id); put("project", project); put("goal", goal); put("branch", branch); put("base", base); put("created", created)
         putJsonArray("agents") { agents.forEach { a -> addJsonObject { put("name", a.name); put("job", a.job.name); put("task", a.task); put("tool", a.tool.name); put("model", a.model); put("mode", a.mode.name); put("session", a.session) } } }
-        flow?.let { put("flow", it.toJson()) }
+        flow?.let { put("flow", it.toJson()) }; if (walled) put("walled", true)
     }.toString()
 
     companion object {
@@ -41,7 +42,7 @@ data class SwarmRun(val id: String, val project: String, val goal: String, /** T
             val o = Protocol.json.parseToJsonElement(text) as JsonObject
             SwarmRun(o.str("id")!!, o.str("project")!!, o.str("goal")!!, o.str("branch")!!, o.str("base")!!, o["agents"]!!.jsonArray.map { e -> val a = e.jsonObject
                 Agent(a.str("name")!!, AgentJob.valueOf(a.str("job")!!), a.str("task")!!, AgentTool.valueOf(a.str("tool")!!), a.str("model"), PermissionMode.valueOf(a.str("mode")!!), a.str("session")!!)
-            }, o["created"]!!.jsonPrimitive.long, FlowSettings.parse(o["flow"] as? JsonObject))
+            }, o["created"]!!.jsonPrimitive.long, FlowSettings.parse(o["flow"] as? JsonObject), o.bool("walled") == true)
         }.getOrNull()
 
         private val NAME = Regex("[A-Za-z][A-Za-z0-9-]{0,11}")
@@ -131,9 +132,17 @@ class SwarmBoard(private val dir: File) {
     companion object { const val YOU = "You"; private val NUMBER = Regex("\\d{6}") }
 }
 
-/** Everything a swarm does with Git. [at] gives the repository in a folder as Linux sees it. [copies] is where the agents' folders go. */
-class SwarmGit(private val run: SwarmRun, private val project: String, private val copies: String, private val at: (String) -> Repo) {
-    private val main = at(project)
+/**
+ * Everything a swarm does with Git. [at] gives the repository in a folder as Linux sees it. [copies] is where the agents' folders go.
+ * In a walled swarm the team's branches live in [hub], a separate copy, and the person's project only ever takes in a finished commit.
+ */
+class SwarmGit(private val run: SwarmRun, private val project: String, private val copies: String, private val hub: String = "$copies/../${SwarmWall.HUB}", private val at: (String) -> Repo) {
+    private val mine = at(project)
+    /** Where the team's branches are. */
+    private val team = if (run.walled) at(hub) else mine
+    private val branch = "refs/heads/${run.branch}"
+    /** The combined work as the person reviewed it, inside their own repository but not on any branch. */
+    private val reviewed = "refs/pp-suite/${run.id}"
     fun folder(name: String) = "$copies/$name"
 
     sealed interface Result {
@@ -143,9 +152,21 @@ class SwarmGit(private val run: SwarmRun, private val project: String, private v
     }
 
     fun makeCopies() {
+        if (run.walled) { mine.copyHistory(hub, run.branch); team.forgetOrigin() }
         // Git still remembers copies whose folders were lost, such as when a start was interrupted.
-        main.forgetLostCopies()
-        try { for (a in run.agents) main.addCopy(folder(a.name), run.branchOf(a), run.base) } catch (e: Throwable) { runCatching { throwAway() }; throw e }
+        else mine.forgetLostCopies()
+        try { for (a in run.agents) team.addCopy(folder(a.name), run.branchOf(a), run.base) } catch (e: Throwable) { runCatching { throwAway() }; throw e }
+    }
+
+    /** The team can't see the person's project, so new commits there are carried over. Also undoes anything an agent did to that branch in the copy. */
+    private fun catchUp() {
+        if (!run.walled) return
+        val tip = mine.commitId(branch)
+        if (!team.has(tip)) {
+            val file = "$copies/.update"
+            mine.pack(file, run.branch, run.base); team.unpack(file)
+        }
+        team.point(branch, tip)
     }
 
     /** Commits what each agent left behind, then joins everything in a separate folder. Call it again after a conflict is fixed. */
@@ -158,34 +179,44 @@ class SwarmGit(private val run: SwarmRun, private val project: String, private v
             leftOut += private.map { "${a.name}: ${it.path}" }
             if (s.changes.size > private.size) r.commit("${a.job.label}: work by ${a.name}", private)
         }
+        catchUp()
         val folder = folder(SwarmRun.COMBINED)
-        if (main.branches().none { it.name == run.combined }) main.addCopy(folder, run.combined, run.base)
+        if (team.branches().none { it.name == run.combined }) team.addCopy(folder, run.combined, run.base)
         val c = at(folder)
         val s = c.state() ?: throw IOException("The combined copy is gone")
         conflict(c)?.let { return Result.Conflict("the others", it) }
         // Outside a merge, new files here only come from running the tests.
         if (c.merging) c.commit("Combine the swarm's work") else if (edited(s)) c.commit("Fix the combined work", s.changes.filter { it.kind == Change.Kind.NEW })
         // The person's own branch first: it may have moved on since the swarm began.
-        for ((who, ref) in listOf(run.branch to "refs/heads/${run.branch}") + run.agents.map { it.name to "refs/heads/${run.branchOf(it)}" })
+        for ((who, ref) in listOf(run.branch to branch) + run.agents.map { it.name to "refs/heads/${run.branchOf(it)}" })
             if (!c.contains(ref) && !c.merge(ref, "Add the work of $who")) return Result.Conflict(who, conflict(c).orEmpty())
-        return Result.Ready(main.compare("refs/heads/${run.branch}", "refs/heads/${run.combined}"), leftOut)
+        // The person reads the exact commit they would get, from their own repository, not what the team's copy says about it.
+        if (run.walled) mine.take(hub, run.combined, reviewed)
+        return Result.Ready(mine.compare(branch, if (run.walled) reviewed else "refs/heads/${run.combined}"), leftOut)
     }
     private fun edited(s: RepoState) = s.changes.any { it.kind != Change.Kind.NEW }
     private fun conflict(r: Repo) = r.state()!!.changes.filter { it.kind == Change.Kind.CONFLICT }.map { it.path }.ifEmpty { null }
 
     /** Puts the combined work on the person's branch. The only thing here that touches it. */
     fun accept() {
-        val s = main.state() ?: throw IOException("Git isn't tracking this project")
+        val s = mine.state() ?: throw IOException("Git isn't tracking this project")
         if (s.head.branch != run.branch) throw IOException("Switch back to ${run.branch} first")
         if (s.changes.isNotEmpty()) throw IOException("Commit your own changes first")
-        if (at(folder(SwarmRun.COMBINED)).let { it.merging || edited(it.state()!!) }) throw IOException("The combined copy has changes that aren't reviewed yet. Combine again.")
-        if (!at(folder(SwarmRun.COMBINED)).contains("refs/heads/${run.branch}")) throw IOException("${run.branch} has new commits. Combine again.")
-        main.forwardTo("refs/heads/${run.combined}")
+        val c = at(folder(SwarmRun.COMBINED))
+        if (c.merging || edited(c.state()!!)) throw IOException("The combined copy has changes that aren't reviewed yet. Combine again.")
+        if (run.walled) {
+            if (c.commitId() != mine.commitId(reviewed)) throw IOException("The combined copy has changes that aren't reviewed yet. Combine again.")
+            if (!mine.contains(branch, reviewed)) throw IOException("${run.branch} has new commits. Combine again.")
+            mine.forwardTo(reviewed); mine.forget(reviewed)
+        } else {
+            if (!c.contains(branch)) throw IOException("${run.branch} has new commits. Combine again.")
+            mine.forwardTo("refs/heads/${run.combined}")
+        }
     }
 
     /** Removes the agents' folders and branches, and nothing else. */
     fun throwAway() {
-        for (n in run.agents.map { it.name } + SwarmRun.COMBINED) main.removeCopy(folder(n))
-        main.dropBranches(run.prefix)
+        for (n in run.agents.map { it.name } + SwarmRun.COMBINED) runCatching { team.removeCopy(folder(n)) }
+        if (run.walled) mine.forget(reviewed) else mine.dropBranches(run.prefix)
     }
 }

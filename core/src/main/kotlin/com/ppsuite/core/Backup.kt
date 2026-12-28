@@ -22,8 +22,16 @@ import java.util.zip.ZipOutputStream
  */
 object Backup {
     private const val LIST = "pp-suite-backup.json"
-    private const val VERSION = 1
-    data class Summary(val projects: List<String>, val files: Int)
+    /** 2 added chats and settings. A backup without either is still written as 1, so older versions can read it. */
+    private const val VERSION = 2
+    /** No project's name can start with a dot, so this can't be one. */
+    private const val EXTRA = ".pp-suite"
+    data class Summary(val projects: List<String>, val files: Int, val chats: Int = 0)
+
+    /** What a project needs besides its folder. [chats] are Claude Code's saved conversations, by project. */
+    data class Extras(val chats: Map<String, List<File>> = emptyMap(), val settings: String? = null)
+    /** [names] says what each project in the backup is called now. */
+    class Restored(val names: Map<String, String>, val chats: Int, val settings: String?)
 
     /**
      * proot can't make hard links on Android. It leaves a link to a file called ".l2s.something" instead, and Git makes
@@ -31,8 +39,8 @@ object Backup {
      */
     private fun standIn(name: String) = name.startsWith(".l2s.") || name.startsWith(".proot.l2s.")
 
-    fun write(root: File, names: List<String>, out: OutputStream, onFile: (Int) -> Unit = {}): Summary {
-        var files = 0; val programs = ArrayList<String>(); val links = LinkedHashMap<String, String>()
+    fun write(root: File, names: List<String>, out: OutputStream, extras: Extras = Extras(), onFile: (Int) -> Unit = {}): Summary {
+        var files = 0; var chats = 0; val programs = ArrayList<String>(); val links = LinkedHashMap<String, String>()
         ZipOutputStream(out.buffered()).use { zip ->
             fun add(real: Path, name: String) {
                 // Opening it first means a file deleted meanwhile leaves no empty entry behind.
@@ -61,35 +69,43 @@ object Backup {
                 }
             }
             for (n in names) folder(root.toPath().resolve(n), n)
+            // Chats are read whole first: one may still be growing.
+            for ((project, list) in extras.chats) if (project in names) for (f in list) {
+                val text = runCatching { f.readBytes() }.getOrNull() ?: continue
+                zip.putNextEntry(ZipEntry("$EXTRA/chats/$project/${f.name}").apply { time = f.lastModified() }); zip.write(text); zip.closeEntry(); chats++
+            }
+            extras.settings?.let { zip.putNextEntry(ZipEntry("$EXTRA/settings.json")); zip.write(it.toByteArray()); zip.closeEntry() }
             zip.putNextEntry(ZipEntry(LIST))
             zip.write(buildJsonObject {
-                put("version", VERSION); put("files", files)
+                put("version", if (chats > 0 || extras.settings != null) VERSION else 1); put("files", files); put("chats", chats)
                 putJsonArray("projects") { names.forEach(::add) }
                 putJsonArray("programs") { programs.forEach(::add) }
                 putJsonObject("links") { links.forEach { (k, v) -> put(k, v) } }
             }.toString().toByteArray())
             zip.closeEntry()
         }
-        return Summary(names, files)
+        return Summary(names, files, chats)
     }
 
     /** Reads a whole backup without keeping anything. Throws if it's damaged or incomplete. */
-    fun check(input: InputStream): Summary = read(input, {}, { _, i -> i.copyTo(Nowhere) }).first
+    fun check(input: InputStream): Summary = read(input, {}, { _, i -> i.copyTo(Nowhere) }, { _, i -> i.copyTo(Nowhere) }).first
 
     /**
      * Adds the projects of a backup to [root]. A project whose name is taken gets a new one, so nothing is ever replaced.
-     * Either every project appears or none does. Returns the names they got.
+     * Either every project appears or none does. Returns the names they got. [chatFolder] is where Claude Code looks for the chats of a project, by its new name.
      */
-    fun restore(input: InputStream, root: File, onFile: (Int) -> Unit = {}): List<String> {
+    fun restore(input: InputStream, root: File, chatFolder: ((String) -> File)? = null, onFile: (Int) -> Unit = {}): Restored {
         val tmp = Files.createTempDirectory(root.toPath().createDirs(), ".restore").toRealPath()
-        val moved = ArrayList<File>()
+        // Beside the projects, never inside one, so a chat can't pass for a project file.
+        val side = Files.createTempDirectory(root.toPath(), ".restore-chats").toRealPath()
+        val moved = LinkedHashMap<String, File>()
         try {
             var count = 0
-            val (summary, list) = read(input, { Files.createDirectories(tmp.resolve(it)) }) { name, i ->
+            val (summary, list) = read(input, { Files.createDirectories(tmp.resolve(it)) }, { name, i ->
                 val f = tmp.resolve(name); Files.createDirectories(f.parent)
                 // Fails if the file is already there, so one entry can't overwrite another.
                 Files.copy(i, f); onFile(++count)
-            }
+            }) { name, i -> val f = side.resolve(name); Files.createDirectories(f.parent); Files.copy(i, f) }
             for (p in (list["programs"] as? JsonArray).orEmpty()) {
                 val f = tmp.resolve(safe(p.jsonPrimitive.content))
                 if (Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS)) Files.setPosixFilePermissions(f, Files.getPosixFilePermissions(f) + PosixFilePermission.OWNER_EXECUTE)
@@ -102,29 +118,50 @@ object Backup {
             }
             for (n in summary.projects) {
                 val to = File(root, freeName(n, root.list().orEmpty().toList()))
-                Files.move(tmp.resolve(n), to.toPath(), StandardCopyOption.ATOMIC_MOVE); moved += to
+                Files.move(tmp.resolve(n), to.toPath(), StandardCopyOption.ATOMIC_MOVE); moved[n] = to
             }
-            return moved.map { it.name }
+            // The projects are in place. A chat that can't be brought back is no reason to take them away again.
+            var chats = 0
+            if (chatFolder != null) for ((old, to) in moved) {
+                val from = side.resolve("chats/$old").toFile().listFiles().orEmpty().filter { CHAT.matches(it.name) }
+                for (f in from) runCatching {
+                    val dir = chatFolder(to.name).apply { mkdirs() }; val target = File(dir, f.name)
+                    // The same chat is already on this phone, perhaps with more in it.
+                    if (!target.exists()) { target.writeText(rehome(f.readText(), old, to.name)); chats++ }
+                }
+            }
+            return Restored(moved.mapValues { it.value.name }, chats, side.resolve("settings.json").toFile().takeIf { it.isFile }?.readText())
         } catch (e: Throwable) {
-            moved.forEach { delete(it.toPath()) }
+            moved.values.forEach { delete(it.toPath()) }
             throw e
-        } finally { delete(tmp) }
+        } finally { delete(tmp); delete(side) }
     }
+
+    /** A chat says which folder it ran in. A project that got a new name needs its chats to say so too. */
+    private fun rehome(chat: String, old: String, new: String) = if (old == new) chat else
+        chat.replace("\"cwd\":\"${Proot.GUEST_PROJECTS}/$old\"", "\"cwd\":\"${Proot.GUEST_PROJECTS}/$new\"").replace("\"cwd\":\"${Proot.GUEST_PROJECTS}/$old/", "\"cwd\":\"${Proot.GUEST_PROJECTS}/$new/")
 
     fun freeName(name: String, taken: Collection<String>): String =
         (sequenceOf(name) + generateSequence(2) { it + 1 }.map { "$name-$it" }).first { n -> taken.none { it.equals(n, ignoreCase = true) } }
 
     private fun Path.createDirs(): Path = Files.createDirectories(this)
 
-    private fun read(input: InputStream, onFolder: (String) -> Unit, onFile: (String, InputStream) -> Unit): Pair<Summary, JsonObject> {
+    private fun read(input: InputStream, onFolder: (String) -> Unit, onFile: (String, InputStream) -> Unit, onExtra: (String, InputStream) -> Unit): Pair<Summary, JsonObject> {
         val bad = "This isn't a PP Suite backup, or it was cut short"
-        var files = 0; val tops = LinkedHashSet<String>(); var list: JsonObject? = null
+        var files = 0; var chats = 0; val tops = LinkedHashSet<String>(); var list: JsonObject? = null
         try {
             ZipInputStream(input.buffered()).use { zip ->
                 while (true) {
                     val e = zip.nextEntry ?: break
                     if (list != null) throw IOException(bad)
                     if (e.name == LIST) { list = Protocol.json.parseToJsonElement(zip.readBytes().decodeToString()) as JsonObject; continue }
+                    if (e.name.startsWith("$EXTRA/")) {
+                        val name = e.name.removePrefix("$EXTRA/")
+                        // Only the two things this app writes there. Anything else isn't ours.
+                        val parts = name.split('/')
+                        if (parts.size == 3 && parts[0] == "chats" && CHAT.matches(parts[2])) { safe(parts[1]); chats++ } else if (name != "settings.json") throw IOException(bad)
+                        onExtra(name, Open(zip)); continue
+                    }
                     val name = safe(e.name.removeSuffix("/"))
                     tops += name.substringBefore('/')
                     if (e.isDirectory) onFolder(name) else { if ('/' !in name) throw IOException(bad); onFile(name, Open(zip)); files++ }
@@ -136,9 +173,12 @@ object Backup {
         if ((l.int("version") ?: 0) > VERSION) throw IOException("This backup was made by a newer version of PP Suite")
         val projects = (l["projects"] as? JsonArray).orEmpty().map { it.jsonPrimitive.content }
         if (l.int("files") != files || projects.toSet() != tops) throw IOException(bad)
-        return Summary(projects, files) to l
+        if ((l.int("chats") ?: 0) != chats) throw IOException(bad)
+        return Summary(projects, files, chats) to l
     }
     private fun JsonObject.int(key: String) = this[key]?.jsonPrimitive?.intOrNull
+
+    private val CHAT = Regex("[A-Za-z0-9][A-Za-z0-9._-]*\\.jsonl")
 
     /** Refuses a name that would land outside its own project. */
     private fun safe(name: String): String {

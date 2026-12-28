@@ -86,12 +86,26 @@ class Repo(private val exec: (List<String>) -> Output) {
     /** A second folder with its own branch, sharing this repository's history. */
     fun addCopy(path: String, branch: String, from: String) { git("worktree", "add", "-q", "-b", branch, "--", path, from) }
     fun forgetLostCopies() { raw("worktree", "prune") }
+    /**
+     * A complete, separate copy of one branch and its history, with no way back: no remote, no settings, nothing shared.
+     * A swarm works in this, so nothing it does can reach the person's own repository.
+     */
+    fun copyHistory(to: String, branch: String) { git("clone", "-q", "--bare", "--no-local", "--no-tags", "--single-branch", "--branch", branch, "--template=", "--", ".", to) }
+    fun forgetOrigin() { raw("remote", "remove", "origin") }
+    /** Packs what [branch] has beyond [since] into a file, for a copy that can't see this repository. */
+    fun pack(file: String, branch: String, since: String) { git("bundle", "create", "-q", file, "$since..refs/heads/$branch") }
+    fun unpack(file: String) { git("bundle", "unbundle", file) }
+    fun has(id: String) = raw("cat-file", "-e", "$id^{commit}").code == 0
+    fun point(ref: String, id: String) { git("update-ref", ref, id) }
+    fun forget(ref: String) { raw("update-ref", "-d", ref) }
+    /** Brings one branch in from another repository. Git doesn't run that repository's hooks or programs for this. */
+    fun take(from: String, branch: String, into: String) { git("fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", from, "+refs/heads/$branch:$into") }
     fun removeCopy(path: String) { raw("worktree", "remove", "--force", "--", path); raw("worktree", "prune") }
     fun dropBranches(prefix: String) {
         require(prefix.startsWith("swarm/") && prefix.endsWith("/") && prefix.length > 7)
         branches().filter { it.remote == null && it.name.startsWith(prefix) }.forEach { git("branch", "-q", "-D", "--", it.name) }
     }
-    fun contains(ref: String) = raw("merge-base", "--is-ancestor", ref, "HEAD").code == 0
+    fun contains(ref: String, inside: String = "HEAD") = raw("merge-base", "--is-ancestor", ref, inside).code == 0
     /** Brings [ref] into this branch. Returns false and leaves the conflict in place if both changed the same lines. */
     fun merge(ref: String, message: String): Boolean {
         val o = raw("merge", "-q", "--no-ff", "-m", message, ref)

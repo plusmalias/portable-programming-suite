@@ -108,7 +108,7 @@ class SwarmTest {
         val files = tmp.newFolder("files"); File(files, "ignore").writeText(SwarmLaunch.IGNORE)
         val r = SwarmRun("r1", "p", "g", "main", repo(home.path).commitId(), listOf(agent("Ada", t = AgentTool.ANTIGRAVITY), agent("Bob")), 5)
         val env = SwarmLaunch(r, "/b", files.path).gitEnv
-        val g = SwarmGit(r, home.path, File(tmp.root, "copies").path) { p -> Repo { exec(File(p), it, env) } }; g.makeCopies()
+        val g = SwarmGit(r, home.path, File(tmp.root, "copies").path, at = { p -> Repo { exec(File(p), it, env) } }); g.makeCopies()
         home.at("Ada", ".agents").mkdirs(); home.at("Ada", SwarmLaunch.HOOKS).writeText("{}"); home.at("Ada", ".agents/rules.md").writeText("mine"); home.at("Ada", "a.txt").writeText("a")
         home.at("Bob", ".claude").mkdirs(); home.at("Bob", ".claude/settings.local.json").writeText("{}")
         assertEquals(setOf("a.txt", ".agents/rules.md"), assertIs<SwarmGit.Result.Ready>(g.combine()).files.map { it.path }.toSet())
@@ -118,17 +118,19 @@ class SwarmTest {
     @Test fun `a swarm can start after an earlier one lost its folders`() {
         begin(); File(tmp.root, "copies").deleteRecursively()
         val r = SwarmRun("r2", "p", "g", "main", repo(home.path).commitId(), listOf(agent("Ada"), agent("Bob")), 5)
-        SwarmGit(r, home.path, File(tmp.root, "copies").path, ::repo).makeCopies(); assertTrue(home.at("Ada", "f").exists())
+        SwarmGit(r, home.path, File(tmp.root, "copies").path, at = ::repo).makeCopies(); assertTrue(home.at("Ada", "f").exists())
     }
 
-    private fun begin(): Pair<SwarmRun, SwarmGit> {
-        val r = SwarmRun("r1", "p", "g", "main", repo(home.path).commitId(), listOf(agent("Ada"), agent("Bob", AgentJob.TESTER)), 5)
-        return r to SwarmGit(r, home.path, File(tmp.root, "copies").path, ::repo).apply { makeCopies() }
+    private fun begin(walled: Boolean = false): Pair<SwarmRun, SwarmGit> {
+        val r = SwarmRun("r1", "p", "g", "main", repo(home.path).commitId(), listOf(agent("Ada"), agent("Bob", AgentJob.TESTER)), 5, walled = walled)
+        return r to SwarmGit(r, home.path, File(tmp.root, "copies").path, at = ::repo).apply { makeCopies() }
     }
     private fun File.at(n: String, f: String) = File(tmp.root, "copies/$n/$f")
 
-    @Test fun `work from every copy ends up on the person's branch only when accepted`() {
-        val (r, g) = begin(); val start = repo(home.path).commitId()
+    @Test fun `work from every copy ends up on the person's branch only when accepted`() = accepting(false)
+    @Test fun `work from every copy ends up on the person's branch only when accepted, behind the wall`() = accepting(true)
+    private fun accepting(walled: Boolean) {
+        val (r, g) = begin(walled); val start = repo(home.path).commitId()
         home.at("Ada", "a.txt").writeText("a\n"); home.at("Ada", ".env").writeText("KEY=1\n"); home.at("Bob", "b.txt").writeText("b\n"); repo(g.folder("Bob")).commit("mine")
         val ready = assertIs<SwarmGit.Result.Ready>(g.combine()); assertEquals(setOf("a.txt", "b.txt"), ready.files.map { it.path }.toSet()); assertEquals(listOf("Ada: .env"), ready.leftOut)
         assertEquals(start, repo(home.path).commitId()); assertFalse(File(home, "a.txt").exists())
@@ -136,11 +138,13 @@ class SwarmTest {
         repo(home.path).commit("own"); assertFailsWith<java.io.IOException> { g.accept() }
         assertIs<SwarmGit.Result.Ready>(g.combine()); g.accept()
         for (f in listOf("a.txt", "b.txt", "own.txt")) assertTrue(File(home, f).exists(), f)
-        g.throwAway(); assertEquals(listOf("main"), repo(home.path).branches().map { it.name }); assertTrue(File(home, "a.txt").exists()); assertEquals(0, File(tmp.root, "copies").list()!!.size); assertEquals(r.prefix, "swarm/r1/")
+        g.throwAway(); assertEquals(listOf("main"), repo(home.path).branches().map { it.name }); assertTrue(File(home, "a.txt").exists()); assertEquals(0, File(tmp.root, "copies").list()!!.count { it != ".update" }); assertEquals(r.prefix, "swarm/r1/")
     }
 
-    @Test fun `a conflict waits to be fixed, then combining goes on`() {
-        val (_, g) = begin(); home.at("Ada", "f").writeText("1\nada\n3\n"); home.at("Bob", "f").writeText("1\nbob\n3\n")
+    @Test fun `a conflict waits to be fixed, then combining goes on`() = fixing(false)
+    @Test fun `a conflict waits to be fixed, then combining goes on, behind the wall`() = fixing(true)
+    private fun fixing(walled: Boolean) {
+        val (_, g) = begin(walled); home.at("Ada", "f").writeText("1\nada\n3\n"); home.at("Bob", "f").writeText("1\nbob\n3\n")
         val c = assertIs<SwarmGit.Result.Conflict>(g.combine()); assertEquals("Bob", c.with); assertEquals(listOf("f"), c.files)
         assertIs<SwarmGit.Result.Conflict>(g.combine()); assertFailsWith<java.io.IOException> { g.accept() }
         File(g.folder("combined"), "f").writeText("1\nboth\n3\n"); exec(File(g.folder("combined")), listOf("git", "add", "f"))
@@ -151,9 +155,30 @@ class SwarmTest {
         g.accept(); assertEquals("sneaky\n", File(home, "f").readText()); assertFalse(File(home, "report.log").exists())
     }
 
-    @Test fun `throwing away never touches the person's branches or files`() {
-        val (_, g) = begin(); repo(home.path).create("swarm-notes"); File(home, "own").writeText("x"); home.at("Ada", "a").writeText("a"); g.combine(); val at = repo(home.path).commitId()
+    @Test fun `throwing away never touches the person's branches or files`() = throwing(false)
+    @Test fun `throwing away never touches the person's branches or files, behind the wall`() = throwing(true)
+    private fun throwing(walled: Boolean) {
+        val (_, g) = begin(walled); repo(home.path).create("swarm-notes"); File(home, "own").writeText("x"); home.at("Ada", "a").writeText("a"); g.combine(); val at = repo(home.path).commitId()
         g.throwAway(); assertEquals(setOf("main", "swarm-notes"), repo(home.path).branches().map { it.name }.toSet()); assertEquals(at, repo(home.path).commitId()); assertEquals("x", File(home, "own").readText())
         assertFailsWith<IllegalArgumentException> { repo(home.path).dropBranches("swarm/") }; assertFailsWith<IllegalArgumentException> { repo(home.path).dropBranches("main") }
+    }
+
+    @Test fun `a walled team can't move the person's work, and only what was reviewed is accepted`() {
+        val (r, g) = begin(true); val start = repo(home.path).commitId(); val hub = File(tmp.root, SwarmWall.HUB)
+        assertFalse("remote" in File(hub, "config").readText()); assertEquals(listOf("main"), repo(home.path).branches().map { it.name })
+        // An agent rewrites the copy of the person's branch, and plants a hook and a setting in the shared history.
+        home.at("Ada", "a.txt").writeText("a"); repo(g.folder("Ada")).commit("a"); exec(hub, listOf("git", "update-ref", "refs/heads/main", "refs/heads/${r.branchOf(r.agents[0])}"))
+        File(hub, "hooks").mkdirs(); File(hub, "hooks/reference-transaction").apply { writeText("#!/bin/sh\ntouch ${tmp.root}/pwned\n") }
+        File(home, "own.txt").writeText("x"); repo(home.path).commit("own"); val own = repo(home.path).commitId()
+        val ready = assertIs<SwarmGit.Result.Ready>(g.combine()); assertEquals(listOf("a.txt"), ready.files.map { it.path }); assertEquals(own, repo(home.path).commitId()); assertNotEquals(start, own)
+        // Slipping in another commit after the review doesn't get it accepted.
+        File(g.folder("combined"), "late.txt").writeText("late"); repo(g.folder("combined")).commit("late"); assertFailsWith<java.io.IOException> { g.accept() }; assertEquals(own, repo(home.path).commitId())
+        assertEquals(setOf("a.txt", "late.txt"), assertIs<SwarmGit.Result.Ready>(g.combine()).files.map { it.path }.toSet()); g.accept(); assertTrue(File(home, "late.txt").exists() && File(home, "own.txt").exists())
+        assertEquals("", exec(home, listOf("git", "for-each-ref", "refs/pp-suite")).text); assertEquals(listOf("main"), repo(home.path).branches().map { it.name })
+    }
+
+    @Test fun `runs from before the wall are still understood`() {
+        val r = SwarmRun("1", "p", "g", "main", "abc", listOf(agent("Ada"), agent("Bob")), 5); assertFalse("walled" in r.toJson()); assertFalse(SwarmRun.parse(r.toJson())!!.walled)
+        assertEquals(r.copy(walled = true), SwarmRun.parse(r.copy(walled = true).toJson()))
     }
 }

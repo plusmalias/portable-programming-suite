@@ -6,19 +6,17 @@ data class Proot(
     val rootfs: String, val projects: String, val tmp: String,
     /** Android hides some /proc files; readable stand-ins are bound over them: guest path -> host file. */
     val standIns: Map<String, String> = emptyMap(),
-    val noSeccomp: Boolean = false,
 ) {
     /** Environment for proot itself, not for programs inside. */
-    val hostEnv: Map<String, String> = buildMap {
-        put("PROOT_LOADER", loader); put("PROOT_TMP_DIR", tmp)
-        if (noSeccomp) put("PROOT_NO_SECCOMP", "1")
-    }
+    val hostEnv: Map<String, String> = mapOf("PROOT_LOADER" to loader, "PROOT_TMP_DIR" to tmp)
 
-    fun command(guest: List<String>, cwd: String = "/root", env: Map<String, String> = emptyMap()): List<String> = buildList {
+    /** [wall] shows something else in place of parts of the system: guest path -> host path. See [SwarmWall]. */
+    fun command(guest: List<String>, cwd: String = "/root", env: Map<String, String> = emptyMap(), wall: Map<String, String> = emptyMap()): List<String> = buildList {
         add(proot)
         add("--kill-on-exit"); add("--link2symlink"); add("--sysvipc"); add("-0")
         add("-r"); add(rootfs)
-        listOf("/dev", "/proc", "/sys", "/proc/self/fd:/dev/fd", "$tmp:/dev/shm", "$projects:$GUEST_PROJECTS").forEach { add("-b"); add(it) }
+        listOf("/dev", "/proc", "/sys", "/proc/self/fd:/dev/fd", "$tmp:/dev/shm").forEach { add("-b"); add(it) }
+        (mapOf(GUEST_PROJECTS to projects) + wall).forEach { (guestPath, host) -> add("-b"); add("$host:$guestPath") }
         standIns.forEach { (guestPath, host) -> add("-b"); add("$host:$guestPath") }
         add("-w"); add(cwd)
         // Start clean: Android's own variables (LD_PRELOAD, BOOTCLASSPATH...) make no sense inside.

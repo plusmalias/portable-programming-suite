@@ -9,6 +9,17 @@ object Transcript {
     /** Where Claude Code keeps chats for a folder, under ~/.claude/projects. */
     fun folderName(cwd: String) = cwd.replace(Regex("[^A-Za-z0-9]"), "-")
 
+    /**
+     * Whether a saved chat belongs to [folder]. The names above are not unique (my.app and my-app share one), but
+     * every chat says which folder it ran in. One that doesn't say is taken at its word.
+     */
+    fun belongs(lines: Sequence<String>, folder: String): Boolean {
+        val cwd = lines.take(200).firstNotNullOfOrNull { l ->
+            if ("\"cwd\"" !in l) null else runCatching { (Protocol.json.parseToJsonElement(l) as JsonObject).str("cwd") }.getOrNull()
+        } ?: return true
+        return cwd == folder || cwd.startsWith("$folder/")
+    }
+
     fun load(lines: Sequence<String>, sessionId: String): ChatState {
         var s = ChatState(sessionId = sessionId)
         for (o in lines.mapNotNull(::entry)) {
